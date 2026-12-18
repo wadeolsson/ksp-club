@@ -21,6 +21,7 @@ from merger.sfs.serializer import serialize
 from merger.merge.builder import build
 from merger.merge.mods import load_modlist
 from merger.merge.layers import extract
+from merger.merge import launchsites
 import merger.config as cfg
 import merger.storage.git as git
 
@@ -128,6 +129,53 @@ def _make_parser() -> argparse.ArgumentParser:
     )
     _add_repo(p_dist)
     _add_no_git(p_dist)
+
+    # subspaces
+    p_sub = sub.add_parser(
+        "subspaces",
+        help="show each player's universe time, or change how they sync",
+    )
+    _add_repo(p_sub)
+    _add_no_git(p_sub)
+    p_sub.add_argument(
+        "--set", metavar="PLAYER",
+        help="player whose sync mode to change",
+    )
+    p_sub.add_argument(
+        "--sync", metavar="MODE",
+        help="free (stay put), leading (jump to furthest ahead), or a player id",
+    )
+    p_sub.add_argument(
+        "--max-advance", metavar="DAYS", type=float,
+        help="cap how many KSP days this player can be pulled forward per merge "
+             "(0 = no cap)",
+    )
+
+    # rendezvous
+    p_rv = sub.add_parser(
+        "rendezvous",
+        help="put two or more players in the same subspace so they can fly together",
+    )
+    _add_repo(p_rv)
+    _add_no_git(p_rv)
+    p_rv.add_argument("players", nargs="*", help="player ids to bring together")
+    p_rv.add_argument(
+        "--clear", action="store_true",
+        help="send everyone back to their own subspace",
+    )
+
+    # sites
+    p_sites = sub.add_parser(
+        "sites", help="show or assign each agency's home launch facility",
+    )
+    _add_repo(p_sites)
+    _add_no_git(p_sites)
+    p_sites.add_argument("--set", metavar="PLAYER", help="player to assign a site to")
+    p_sites.add_argument(
+        "--site", metavar="SITE",
+        help="launch site identifier, e.g. KSC, Woomerang_Launch_Site, "
+             "Desert_Launch_Site (use --site none to unassign)",
+    )
 
     # add-player
     p_add = sub.add_parser("add-player", help="register a new player")
@@ -299,14 +347,19 @@ def cmd_merge(args: argparse.Namespace) -> int:
     # 4. Run merge
     print(f"\nMerging {len(submissions)} submission(s)...")
     try:
-        universal, rebuilt, warnings = build(
+        universal, rebuilt, warnings, subspaces = build(
             submissions,
             claim_untagged=getattr(args, "claim_untagged", True),
             allowed_parts=allowed_parts or None,
+            sync_config={p["id"]: p for p in players},
+            launch_sites=launchsites.home_sites(players),
         )
     except Exception as exc:
         print(_err(f"Merge failed: {exc}"))
         return 1
+
+    _print_subspaces(subspaces, players)
+    _print_launch_report(submissions, players, config, args)
 
     if warnings:
         print(f"\n{_warn(f'Warnings ({len(warnings)}):')} ")
@@ -466,6 +519,312 @@ def _write_save(path: Path, root) -> None:
 # Entry point
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# Subspaces
+# ---------------------------------------------------------------------------
+
+KSP_DAY  = 6 * 3600
+KSP_YEAR = 426 * KSP_DAY
+
+
+def _fmt_ut(ut: float) -> str:
+    """Render a UT on the stock Kerbin calendar: 'Y1 D142'."""
+    year = int(ut // KSP_YEAR) + 1
+    day  = int((ut % KSP_YEAR) // KSP_DAY) + 1
+    return f"Y{year} D{day}"
+
+
+def _fmt_delta(seconds: float) -> str:
+    if abs(seconds) < 1:
+        return "—"
+    days = seconds / KSP_DAY
+    if abs(days) < 1:
+        return f"+{seconds / 3600:.1f}h"
+    return f"+{days:.1f}d"
+
+
+def _print_subspaces(subspaces: dict, players: list[dict]) -> None:
+    """Show where each player's universe sits after the merge."""
+    if not subspaces:
+        return
+
+    names = {p["id"]: p.get("displayName", p["id"]) for p in players}
+    leader = max(s.target_ut for s in subspaces.values())
+
+    print("\nSubspaces:")
+    for pid, s in sorted(subspaces.items(), key=lambda kv: -kv[1].target_ut):
+        behind = leader - s.target_ut
+        trail  = "" if behind < 1 else _warn(f"  {behind / KSP_DAY:.1f}d behind")
+        moved  = _fmt_delta(s.advanced)
+        print(
+            f"  {names.get(pid, pid):12s} {_fmt_ut(s.target_ut):>10s}"
+            f"  {moved:>7s}  {s.note}{trail}"
+        )
+
+
+def cmd_subspaces(args: argparse.Namespace) -> int:
+    """Show each player's subspace, or change one player's sync mode."""
+    config = _load_config(args)
+    players = config.load_players()
+    valid_ids = {p["id"] for p in players}
+
+    # --- mutate mode ---
+    if args.set:
+        if args.set not in valid_ids:
+            print(_err(f"Unknown player '{args.set}'. Known: {', '.join(sorted(valid_ids))}"))
+            return 1
+        if args.sync is None and args.max_advance is None:
+            print(_err("Nothing to change. Pass --sync and/or --max-advance."))
+            return 1
+
+        if args.sync is not None:
+            mode = args.sync.strip()
+            if mode not in {"free", "leading"} and mode not in valid_ids:
+                print(_err(
+                    f"Invalid --sync '{mode}'. Use 'free', 'leading', or a player id "
+                    f"({', '.join(sorted(valid_ids))})."
+                ))
+                return 1
+            if mode == args.set:
+                print(_err("A player cannot sync to themselves."))
+                return 1
+
+        for player in players:
+            if player["id"] != args.set:
+                continue
+            if args.sync is not None:
+                player["sync"] = args.sync.strip()
+                print(f"{_ok('✓')} {args.set} sync mode → {player['sync']}")
+            if args.max_advance is not None:
+                if args.max_advance <= 0:
+                    player.pop("maxAdvance", None)
+                    print(f"{_ok('✓')} {args.set} catch-up cap removed")
+                else:
+                    player["maxAdvance"] = args.max_advance * KSP_DAY
+                    print(f"{_ok('✓')} {args.set} catch-up cap → {args.max_advance:g}d per merge")
+
+        config.save_players(players)
+        print(_warn("\nTakes effect on the next merge."))
+        return 0
+
+    # --- read-only view ---
+    print("Subspace settings")
+    print("=" * 60)
+    for player in players:
+        pid  = player["id"]
+        mode = player.get("sync", "free")
+        cap  = player.get("maxAdvance", 0)
+        cap_txt = f"  cap {float(cap) / KSP_DAY:.1f}d/merge" if cap else ""
+
+        path = config.submission_path(pid)
+        where = ""
+        if path.exists():
+            try:
+                with open(path, encoding="utf-8") as f:
+                    root = parse(f.read())
+                fs = root.get_child("GAME").get_child("FLIGHTSTATE")
+                where = f"  (submitted at {_fmt_ut(float(fs.get('UT')))})"
+            except Exception:
+                where = ""
+
+        print(f"  {player.get('displayName', pid):12s} sync={mode:10s}{cap_txt}{where}")
+
+    print()
+    print("Change with:  ksp-club subspaces --set wade --sync ed")
+    print("  free      stay on your own clock (default, fully async)")
+    print("  leading   jump to whoever is furthest ahead")
+    print("  <player>  match that player's clock, to rendezvous for a live session")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Launch facilities
+# ---------------------------------------------------------------------------
+
+def _previous_universal_ut(config) -> float:
+    """UT of the last merge, so the launch audit only reports new launches."""
+    path = config.universal_dir / "persistent.sfs"
+    if not path.exists():
+        return 0.0
+    try:
+        with open(path, encoding="utf-8") as f:
+            root = parse(f.read())
+        return float(root.get_child("GAME").get_child("FLIGHTSTATE").get("UT"))
+    except Exception:
+        return 0.0
+
+
+def _print_launch_report(submissions: dict, players: list[dict], config, args) -> None:
+    """Show where each agency launched from since the last merge."""
+    since = _previous_universal_ut(config)
+
+    contributions = {}
+    for pid, root in submissions.items():
+        try:
+            contributions[pid] = extract(
+                root, pid, getattr(args, "claim_untagged", True)
+            )
+        except Exception:
+            continue
+
+    audit = launchsites.audit(contributions, players, since_ut=since)
+    if not audit.by_player and not audit.warnings:
+        return
+
+    names = {p["id"]: p.get("displayName", p["id"]) for p in players}
+
+    if audit.by_player:
+        print("\nLaunches since last merge:")
+        for pid, counts in sorted(audit.by_player.items()):
+            detail = ", ".join(
+                f"{n}× {launchsites.site_label(site)}"
+                for site, n in sorted(counts.items(), key=lambda kv: -kv[1])
+            )
+            print(f"  {names.get(pid, pid):12s} {detail}")
+
+    for trespass in audit.trespasses:
+        pid, owner, site, vessel = trespass
+        print(_warn(
+            f"  ! {names.get(pid, pid)} used {names.get(owner, owner)}'s "
+            f"{launchsites.site_label(site)} for '{vessel}'"
+        ))
+
+
+def cmd_sites(args: argparse.Namespace) -> int:
+    """Show or assign each agency's home launch facility."""
+    config = _load_config(args)
+    players = config.load_players()
+    valid_ids = {p["id"] for p in players}
+
+    if args.set:
+        if args.set not in valid_ids:
+            print(_err(f"Unknown player '{args.set}'. Known: {', '.join(sorted(valid_ids))}"))
+            return 1
+        if not args.site:
+            print(_err("Pass --site. Use --site none to unassign."))
+            return 1
+
+        site = args.site.strip()
+        homes = launchsites.home_sites(players)
+
+        if site.lower() in {"none", "clear", ""}:
+            for player in players:
+                if player["id"] == args.set:
+                    player.pop("launchSite", None)
+            config.save_players(players)
+            print(f"{_ok('✓')} {args.set} unassigned")
+            return 0
+
+        normalised = launchsites.normalise(site)
+        holder = launchsites.owner_of_site(normalised, homes)
+        if holder and holder != args.set:
+            print(_err(
+                f"{launchsites.site_label(normalised)} is already "
+                f"{holder}'s home site. Unassign them first."
+            ))
+            return 1
+
+        for player in players:
+            if player["id"] == args.set:
+                player["launchSite"] = normalised
+        config.save_players(players)
+        print(f"{_ok('✓')} {args.set} → {launchsites.site_label(normalised)}")
+        return 0
+
+    # --- read-only view ---
+    print("Launch facilities")
+    print("=" * 60)
+    assigned = launchsites.home_sites(players)
+    for player in players:
+        pid = player["id"]
+        site = assigned.get(pid)
+        label = launchsites.site_label(site) if site else _warn("unassigned")
+        print(f"  {player.get('displayName', pid):12s} {label}")
+
+    print()
+    print("Assign with:  ksp-club sites --set kent --site Woomerang_Launch_Site")
+    print()
+    print("Stock sites:  KSC                    equatorial — cheap to equatorial orbit")
+    print("              Woomerang_Launch_Site  far north — cheap polar, costly equatorial")
+    print("              Desert_Launch_Site     low latitude, Making History")
+    print("              Island_Airfield        runway only")
+    print()
+    print("Latitude is the point: different pads make different orbits cheap, so")
+    print("agencies specialise, and launch services become worth buying.")
+    return 0
+
+
+def cmd_rendezvous(args: argparse.Namespace) -> int:
+    """
+    Bring players into one subspace.
+
+    A live session only works if everyone is on the same clock, and time only
+    moves forward, so the group meets at whoever is furthest ahead. Everyone
+    else is advanced to them on the next merge.
+    """
+    config = _load_config(args)
+    players = config.load_players()
+    valid_ids = {p["id"] for p in players}
+
+    if args.clear:
+        for player in players:
+            player["sync"] = "free"
+        config.save_players(players)
+        print(f"{_ok('✓')} everyone back in their own subspace")
+        print(_warn("Takes effect on the next merge."))
+        return 0
+
+    if len(args.players) < 2:
+        print(_err("Name at least two players, e.g. ksp-club rendezvous wade kent"))
+        return 1
+
+    unknown = [p for p in args.players if p not in valid_ids]
+    if unknown:
+        print(_err(f"Unknown player(s): {', '.join(unknown)}"))
+        return 1
+
+    # Who is furthest ahead? That is where the group meets.
+    uts: dict[str, float] = {}
+    for pid in args.players:
+        path = config.submission_path(pid)
+        if not path.exists():
+            print(_err(f"{pid} has no submission yet — cannot tell what clock they are on."))
+            return 1
+        try:
+            with open(path, encoding="utf-8") as f:
+                root = parse(f.read())
+            uts[pid] = float(root.get_child("GAME").get_child("FLIGHTSTATE").get("UT"))
+        except Exception as exc:
+            print(_err(f"Could not read {pid}'s submission: {exc}"))
+            return 1
+
+    leader = max(uts, key=lambda pid: uts[pid])
+
+    print(f"Meeting point: {leader} at {_fmt_ut(uts[leader])}")
+    print()
+    for player in players:
+        pid = player["id"]
+        if pid not in args.players:
+            continue
+        if pid == leader:
+            player["sync"] = "free"
+            print(f"  {pid:12s} stays put (furthest ahead)")
+        else:
+            player["sync"] = leader
+            gap = uts[leader] - uts[pid]
+            print(f"  {pid:12s} advances {gap / KSP_DAY:.1f}d to join them")
+
+    config.save_players(players)
+
+    print()
+    print(_warn("Takes effect on the next merge. After that:"))
+    print("  1. everyone pulls their new save")
+    print("  2. one of you runs:  python3 live/relay.py --key <something>")
+    print("  3. the others set liveHost to that machine's Tailscale address")
+    print("  4. Space Centre → KSP CLUB → Live Session → Join")
+    return 0
+
+
 def main() -> None:
     parser = _make_parser()
     args   = parser.parse_args()
@@ -476,6 +835,9 @@ def main() -> None:
         "merge":      cmd_merge,
         "distribute": cmd_distribute,
         "add-player": cmd_add_player,
+        "subspaces":  cmd_subspaces,
+        "sites":      cmd_sites,
+        "rendezvous": cmd_rendezvous,
     }
 
     handler = commands.get(args.command)

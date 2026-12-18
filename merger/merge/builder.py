@@ -1,31 +1,41 @@
 """
-Merge builder — orchestrates the full weekly merge pipeline.
+Merge builder — orchestrates the merge pipeline.
 
 Pipeline:
   1. Extract PlayerContribution from each submission
-  2. Find canonical UT (max across all submissions)
-  3. Advance all vessel orbits to canonical UT
-  4. Collect all vessels (check for ownership conflicts)
-  5. Merge Kerbal rosters
-  6. Build universal state (all vessels + Kerbals, canonical UT)
-  7. Rebuild each player's save (their persistent layer + universal world)
+  2. Resolve each player's subspace (their own target UT — see merge/subspace.py)
+  3. Collect all vessels at their native epochs (check for ownership conflicts)
+  4. Merge Kerbal rosters
+  5. Apply fuel transactions to the master vessel list
+  6. Build universal state at the canonical (leading) UT
+  7. Rebuild each player's save, projecting the universe into *their* subspace
+  8. Settle fuel transaction funds in the rebuilt saves
+
+Players are no longer dragged to a single canonical UT. Each keeps their own
+clock unless they ask to sync forward.
 """
 
 from __future__ import annotations
 
 import copy
 from merger.sfs.parser import Node
-from merger.merge.layers import extract, PlayerContribution, FuelTransaction, DYNAMIC_SCENARIOS
-from merger.merge.time import advance_vessel
+from merger.merge.layers import (
+    extract, PlayerContribution, Transaction, DYNAMIC_SCENARIOS, TX_FUEL,
+)
 from merger.merge.vessels import collect_vessels
-from merger.merge.kerbals import merge_kerbals
+from merger.merge.kerbals import (
+    merge_kerbals, roster_for, prune_ratcheted_applicants,
+)
+from merger.merge import subspace as subspace_mod
 
 
 def build(
     submissions: dict[str, Node],
     claim_untagged: bool = True,
     allowed_parts: set[str] | None = None,
-) -> tuple[Node, dict[str, Node], list[str]]:
+    sync_config: dict[str, dict] | None = None,
+    launch_sites: dict[str, str] | None = None,
+) -> tuple[Node, dict[str, Node], list[str], dict[str, subspace_mod.Subspace]]:
     """
     Run the full merge pipeline.
 
@@ -34,9 +44,13 @@ def build(
         claim_untagged: treat vessels/Kerbals with no playerID as owned by the
                         submitting player (needed before plugin is installed)
         allowed_parts:  if provided, warn about parts not in this set
+        sync_config:    {player_id: {"sync": mode, "maxAdvance": seconds}} —
+                        per-player subspace sync settings from players.json
+        launch_sites:   {player_id: home launch site} — distributed into every
+                        rebuilt save so each player's game knows who owns which pad
 
     Returns:
-        (universal_root, {player_id: rebuilt_save_root}, warnings)
+        (universal_root, {player_id: rebuilt_save_root}, warnings, subspaces)
     """
     warnings: list[str] = []
 
@@ -50,19 +64,20 @@ def build(
         contributions[player_id] = contrib
         warnings.extend(contrib.warnings)
 
-    # Step 2 — canonical UT
-    canonical_ut = max(c.ut for c in contributions.values())
-    base_player_id = max(contributions, key=lambda pid: contributions[pid].ut)
+    # Step 2 — resolve subspaces. Each player gets their own target UT.
+    uts = {pid: c.ut for pid, c in contributions.items()}
+    subspaces, sync_warnings = subspace_mod.resolve(uts, sync_config)
+    warnings.extend(sync_warnings)
+
+    # The canonical UT is still the leading edge — it is what the universal
+    # state records, and the base save is taken from whoever is furthest ahead.
+    canonical_ut = max(uts.values())
+    base_player_id = max(uts, key=lambda pid: uts[pid])
     base_root = submissions[base_player_id]
     base_game = base_root.get_child("GAME")
 
-    # Step 3 — advance all vessel orbits
-    for contrib in contributions.values():
-        for vessel in contrib.vessels:
-            w = advance_vessel(vessel, canonical_ut)
-            warnings.extend(w)
-
-    # Step 4 — collect vessels (conflict check) then remove old debris
+    # Step 3 — collect vessels at their native epochs. No global advancement:
+    # each vessel is projected per-recipient in step 7.
     contrib_list = list(contributions.values())
     all_vessels, vessel_warnings = collect_vessels(contrib_list)
     warnings.extend(vessel_warnings)
@@ -75,8 +90,11 @@ def build(
         from merger.merge.mods import validate_parts
         warnings.extend(validate_parts(contrib_list, allowed_parts))
 
-    # Step 5 — merge Kerbals (stock Kerbals excluded — club players use custom recruits)
-    merged_kerbals, kerbal_warnings = merge_kerbals(contrib_list, stock_kerbals=[])
+    # Step 4 — Kerbals. Clean up the old renaming scheme's leftovers first,
+    # then build the roster shared by everyone: stock plus all players' crew.
+    # Applicants and contract Kerbals stay with their owner (see merge/kerbals).
+    warnings.extend(prune_ratcheted_applicants(contrib_list))
+    shared_kerbals, kerbal_warnings = merge_kerbals(contrib_list, stock_kerbals=[])
     warnings.extend(kerbal_warnings)
 
     # Shared world: dynamic scenarios from the most-current submission
@@ -91,91 +109,72 @@ def build(
         for pid in contributions
     )
 
-    # Step 6 — universal state
+    # Step 5 — drain tanker fuel on the master list, before anything is
+    # projected, so every player's copy reflects the sale.
+    all_tx: list[Transaction] = []
+    for contrib in contributions.values():
+        all_tx.extend(contrib.transactions)
+    warnings.extend(_apply_tanker_fuel(all_tx, all_vessels))
+
+    # Step 6 — universal state, at the leading edge
+    universal_vessels, _ = subspace_mod.project_vessels(all_vessels, canonical_ut)
     universal = _build_universal(
-        base_game, canonical_ut, all_vessels, merged_kerbals,
+        base_game, canonical_ut, universal_vessels, shared_kerbals,
         dynamic_scenarios, max_launch_id,
     )
 
-    # Step 7 — rebuild each player's save
+    # Step 7 — rebuild each player's save inside their own subspace
     rebuilt: dict[str, Node] = {}
     for player_id, contrib in contributions.items():
+        sub = subspaces[player_id]
         player_game = submissions[player_id].get_child("GAME")
-        rebuilt[player_id] = _build_player_save(
-            contrib, player_game, canonical_ut,
-            all_vessels, merged_kerbals, dynamic_scenarios, max_launch_id,
+
+        projected, proj_warnings = subspace_mod.project_vessels(
+            all_vessels, sub.target_ut, horizon=sub.horizon
         )
+        for w in proj_warnings:
+            warnings.append(f"{player_id}: {w}")
 
-    # Step 8 — process fuel transactions (debit buyer, credit seller, reduce tanker fuel)
-    tx_warnings = _process_transactions(contributions, rebuilt, all_vessels)
-    warnings.extend(tx_warnings)
+        rebuilt[player_id] = _build_player_save(
+            contrib, player_game, sub.target_ut,
+            projected, roster_for(player_id, contrib_list, shared_kerbals),
+            dynamic_scenarios, max_launch_id,
+        )
+        if launch_sites:
+            _inject_launch_sites(rebuilt[player_id], launch_sites)
 
-    return universal, rebuilt, warnings
+    # Step 8 — settle transaction funds in the rebuilt saves
+    warnings.extend(_settle_transaction_funds(all_tx, rebuilt))
+
+    return universal, rebuilt, warnings, subspaces
 
 
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
 
-def _process_transactions(
-    contributions: dict[str, PlayerContribution],
-    rebuilt: dict[str, Node],
+def _apply_tanker_fuel(
+    all_tx: list[Transaction],
     all_vessels: list[Node],
 ) -> list[str]:
     """
-    Apply all fuel transactions from all submissions:
-      - Debit buyer's Funding scenario in their rebuilt save
-      - Credit seller's Funding scenario in their rebuilt save
-      - Reduce tanker vessel fuel in the universal vessel list
-    Returns a list of info/warning strings.
+    Reduce tanker vessel fuel for every transaction, on the master vessel list.
+
+    Runs before per-player projection so that the drained tanker is what gets
+    copied into everyone's save.
     """
     messages: list[str] = []
-
-    # Collect all transactions from every submission
-    all_tx: list[FuelTransaction] = []
-    for contrib in contributions.values():
-        all_tx.extend(contrib.transactions)
-
     if not all_tx:
         return messages
 
-    # Build funding node lookup: player_id → Funding Node in their rebuilt save
-    funding: dict[str, Node] = {}
-    for pid, save_root in rebuilt.items():
-        game = save_root.get_child("GAME")
-        if game:
-            for s in game.get_children("SCENARIO"):
-                if s.get("name") == "Funding":
-                    funding[pid] = s
-                    break
-
-    # Build vessel lookup: persistentId string → Node
     vessels_by_pid: dict[str, Node] = {
         v.get("persistentId"): v for v in all_vessels
         if v.get("persistentId")
     }
 
     for tx in all_tx:
-        if not tx.buyer or not tx.seller or not tx.resource or tx.total_cost <= 0:
+        if not _tx_valid(tx) or tx.kind != TX_FUEL:
             continue
-
-        # Debit buyer
-        if tx.buyer in funding:
-            try:
-                cur = float(funding[tx.buyer].get("funds", "0"))
-                funding[tx.buyer].set("funds", repr(max(0.0, cur - tx.total_cost)))
-            except ValueError:
-                messages.append(f"Transaction: could not read {tx.buyer}'s funds")
-
-        # Credit seller
-        if tx.seller in funding:
-            try:
-                cur = float(funding[tx.seller].get("funds", "0"))
-                funding[tx.seller].set("funds", repr(cur + tx.total_cost))
-            except ValueError:
-                messages.append(f"Transaction: could not read {tx.seller}'s funds")
-
-        # Reduce tanker fuel
         tanker = vessels_by_pid.get(tx.tanker_pid)
         if tanker:
             removed = _reduce_vessel_fuel(tanker, tx.resource, tx.amount)
@@ -188,8 +187,59 @@ def _process_transactions(
                 f"Fuel transaction: tanker pid={tx.tanker_pid} not found — "
                 "funds adjusted but fuel not reduced"
             )
+    return messages
+
+
+def _settle_transaction_funds(
+    all_tx: list[Transaction],
+    rebuilt: dict[str, Node],
+) -> list[str]:
+    """Debit each buyer and credit each seller in their rebuilt saves."""
+    messages: list[str] = []
+    if not all_tx:
+        return messages
+
+    funding: dict[str, Node] = {}
+    for pid, save_root in rebuilt.items():
+        game = save_root.get_child("GAME")
+        if game:
+            for s in game.get_children("SCENARIO"):
+                if s.get("name") == "Funding":
+                    funding[pid] = s
+                    break
+
+    for tx in all_tx:
+        if not _tx_valid(tx):
+            continue
+        messages.extend(_adjust_funds(funding, tx.buyer, -tx.total_cost))
+        messages.extend(_adjust_funds(funding, tx.seller, +tx.total_cost))
+
+        # Fuel sales report themselves in _apply_tanker_fuel, where the tanker
+        # is in hand. Everything else gets its line here.
+        if tx.kind != TX_FUEL:
+            detail = f" — {tx.note}" if tx.note else ""
+            messages.append(
+                f"{tx.kind.capitalize()} fee: {tx.buyer} paid ◆{tx.total_cost:.0f} "
+                f"to {tx.seller}{detail}"
+            )
 
     return messages
+
+
+def _adjust_funds(funding: dict[str, Node], player_id: str, delta: float) -> list[str]:
+    node = funding.get(player_id)
+    if node is None:
+        return []
+    try:
+        current = float(node.get("funds", "0"))
+    except ValueError:
+        return [f"Transaction: could not read {player_id}'s funds"]
+    node.set("funds", repr(max(0.0, current + delta)))
+    return []
+
+
+def _tx_valid(tx: Transaction) -> bool:
+    return bool(tx.buyer and tx.seller and tx.resource and tx.total_cost > 0)
 
 
 def _reduce_vessel_fuel(vessel: Node, resource: str, amount: float) -> float:
@@ -212,6 +262,39 @@ def _reduce_vessel_fuel(vessel: Node, resource: str, amount: float) -> float:
             except ValueError:
                 pass
     return amount - remaining
+
+
+def _inject_launch_sites(save_root: Node, launch_sites: dict[str, str]) -> None:
+    """
+    Write the pad map into the save's KSPClubScenario as:
+
+        LAUNCH_SITES
+        {
+            site = wade,KSC
+            site = kent,Woomerang_Launch_Site
+        }
+
+    The plugin reads this on load, which is how every player's game learns who
+    owns which pad without a second sync channel.
+    """
+    game = save_root.get_child("GAME")
+    if game is None:
+        return
+
+    for scenario in game.get_children("SCENARIO"):
+        if scenario.get("name") != "KSPClubScenario":
+            continue
+
+        # Replace any existing block so stale assignments cannot linger.
+        scenario.children = [
+            c for c in scenario.children if c.name != "LAUNCH_SITES"
+        ]
+
+        block = Node("LAUNCH_SITES")
+        for player_id, site in sorted(launch_sites.items()):
+            block.values.append(["site", f"{player_id},{site}"])
+        scenario.children.append(block)
+        return
 
 
 def _build_universal(

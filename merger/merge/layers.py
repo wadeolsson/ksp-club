@@ -72,9 +72,15 @@ STOCK_KERBALS: frozenset[str] = frozenset({
 })
 
 
+# Transaction kinds. All of them move funds between two agencies; only "fuel"
+# also drains a tanker.
+TX_FUEL   = "fuel"
+TX_LAUNCH = "launch"   # launch-services fee for using another agency's pad
+
+
 @dataclass
-class FuelTransaction:
-    """A fuel purchase recorded by the plugin during gameplay."""
+class Transaction:
+    """A payment between two agencies, recorded by the plugin during gameplay."""
     buyer:      str
     seller:     str
     resource:   str
@@ -82,6 +88,12 @@ class FuelTransaction:
     total_cost: float
     tanker_pid: str   # persistentId of the tanker vessel as a string
     timestamp:  float
+    kind:       str = TX_FUEL
+    note:       str = ""
+
+
+# Historical name — transactions used to only ever be fuel sales.
+FuelTransaction = Transaction
 
 
 @dataclass
@@ -178,11 +190,16 @@ def extract(root: Node, player_id: str, claim_untagged: bool = True) -> PlayerCo
             if name in STOCK_KERBALS:
                 continue  # always dynamic layer
 
-            if name in owned_kerbal_names:
+            # An explicit playerID stamp always beats the by-name OWNED_KERBALS
+            # list. OWNED_KERBALS keys on name, so a rename leaves a stale entry
+            # behind; without this guard that entry claims whichever Kerbal
+            # happens to hold the name now — including another player's.
+            if kid and kid != player_id:
+                continue
+
+            if kid == player_id or name in owned_kerbal_names:
                 contrib.kerbals.append(kerbal)
-            elif kid == player_id:
-                contrib.kerbals.append(kerbal)
-            elif kid == "" and name not in owned_kerbal_names:
+            elif kid == "":
                 if claim_untagged:
                     contrib.kerbals.append(kerbal)
                     contrib.warnings.append(
@@ -210,7 +227,7 @@ def extract(root: Node, player_id: str, claim_untagged: bool = True) -> PlayerCo
             break
         for tx in txs.get_children("TX"):
             try:
-                contrib.transactions.append(FuelTransaction(
+                contrib.transactions.append(Transaction(
                     buyer=tx.get("buyer", ""),
                     seller=tx.get("seller", ""),
                     resource=tx.get("resource", ""),
@@ -218,6 +235,8 @@ def extract(root: Node, player_id: str, claim_untagged: bool = True) -> PlayerCo
                     total_cost=float(tx.get("totalCost", "0")),
                     tanker_pid=tx.get("tankerPid", ""),
                     timestamp=float(tx.get("timestamp", "0")),
+                    kind=tx.get("kind", TX_FUEL) or TX_FUEL,
+                    note=tx.get("note", ""),
                 ))
             except ValueError:
                 contrib.warnings.append("Could not parse a fuel transaction — skipping.")

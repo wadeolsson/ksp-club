@@ -400,10 +400,10 @@ def test_collect_no_pid_both_kept():
 # kerbals.py — merge_kerbals
 # =============================================================================
 
-def _make_kerbal_node(name, player_id=None):
+def _make_kerbal_node(name, player_id=None, kerbal_type="Crew"):
     from merger.sfs.parser import Node
     k = Node("KERBAL")
-    k.values = [["name", name], ["type", "Crew"]]
+    k.values = [["name", name], ["type", kerbal_type]]
     if player_id:
         k.values.append(["playerID", player_id])
     return k
@@ -424,17 +424,17 @@ def test_merge_no_conflicts():
     assert warnings == []
 
 
-def test_merge_name_conflict_renames():
-    stock = []
+def test_merge_name_conflict_renames_with_owner_scope():
     from merger.merge.layers import PlayerContribution
     c1 = PlayerContribution("wade", 100.0, [], None,
                             kerbals=[_make_kerbal_node("Lucky Kerman", "wade")])
     c2 = PlayerContribution("ed", 100.0, [], None,
                             kerbals=[_make_kerbal_node("Lucky Kerman", "ed")])
-    merged, warnings = merge_kerbals([c1, c2], stock)
+    merged, warnings = merge_kerbals([c1, c2], [])
     names = [k.get("name") for k in merged]
+
     assert "Lucky Kerman" in names
-    assert "Lucky Kerman1" in names
+    assert "Lucky Kerman (ed)" in names
     assert len(warnings) == 1
     assert "renamed" in warnings[0]
 
@@ -634,19 +634,63 @@ GAME
 """
 
 
-def test_build_canonical_ut():
+def test_build_keeps_each_player_in_own_subspace():
+    """Default mode is 'free': nobody is dragged to the leading player's clock."""
     subs = {"wade": parse(SAVE_WADE), "ed": parse(SAVE_ED)}
-    _, rebuilt, _ = build(subs)
-    # Both rebuilt saves should have canonical UT = 2000 (max)
-    for player_id, root in rebuilt.items():
-        fs = root.get_child("GAME").get_child("FLIGHTSTATE")
-        assert float(fs.get("UT")) == pytest.approx(2000.0), \
-            f"{player_id} UT mismatch"
+    _, rebuilt, _, subspaces = build(subs)
+
+    wade_fs = rebuilt["wade"].get_child("GAME").get_child("FLIGHTSTATE")
+    ed_fs = rebuilt["ed"].get_child("GAME").get_child("FLIGHTSTATE")
+
+    assert float(wade_fs.get("UT")) == pytest.approx(1000.0)
+    assert float(ed_fs.get("UT")) == pytest.approx(2000.0)
+    assert subspaces["wade"].advanced == pytest.approx(0.0)
+
+
+def test_build_leading_mode_restores_old_behaviour():
+    """sync='leading' opts a player back into being pulled to the max UT."""
+    subs = {"wade": parse(SAVE_WADE), "ed": parse(SAVE_ED)}
+    _, rebuilt, _, subspaces = build(subs, sync_config={"wade": {"sync": "leading"}})
+
+    wade_fs = rebuilt["wade"].get_child("GAME").get_child("FLIGHTSTATE")
+    assert float(wade_fs.get("UT")) == pytest.approx(2000.0)
+    assert subspaces["wade"].advanced == pytest.approx(1000.0)
+
+
+def test_build_sync_to_player_matches_their_ut():
+    """Rendezvous: wade syncs forward onto ed's clock."""
+    subs = {"wade": parse(SAVE_WADE), "ed": parse(SAVE_ED)}
+    _, rebuilt, _, subspaces = build(subs, sync_config={"wade": {"sync": "ed"}})
+
+    wade_fs = rebuilt["wade"].get_child("GAME").get_child("FLIGHTSTATE")
+    ed_fs = rebuilt["ed"].get_child("GAME").get_child("FLIGHTSTATE")
+    assert float(wade_fs.get("UT")) == float(ed_fs.get("UT")) == pytest.approx(2000.0)
+
+
+def test_build_never_rewinds_a_player():
+    """Ed syncing to wade (who is behind) must not move ed backward."""
+    subs = {"wade": parse(SAVE_WADE), "ed": parse(SAVE_ED)}
+    _, rebuilt, warnings, subspaces = build(subs, sync_config={"ed": {"sync": "wade"}})
+
+    ed_fs = rebuilt["ed"].get_child("GAME").get_child("FLIGHTSTATE")
+    assert float(ed_fs.get("UT")) == pytest.approx(2000.0)
+    assert subspaces["ed"].advanced == pytest.approx(0.0)
+    assert any("time only moves forward" in w for w in warnings)
+
+
+def test_build_max_advance_caps_catch_up():
+    subs = {"wade": parse(SAVE_WADE), "ed": parse(SAVE_ED)}
+    _, rebuilt, _, subspaces = build(
+        subs, sync_config={"wade": {"sync": "leading", "maxAdvance": 400}}
+    )
+    wade_fs = rebuilt["wade"].get_child("GAME").get_child("FLIGHTSTATE")
+    assert float(wade_fs.get("UT")) == pytest.approx(1400.0)
+    assert subspaces["wade"].advanced == pytest.approx(400.0)
 
 
 def test_build_launch_id_is_max():
     subs = {"wade": parse(SAVE_WADE), "ed": parse(SAVE_ED)}
-    _, rebuilt, _ = build(subs)
+    _, rebuilt, _, _ = build(subs)
     for root in rebuilt.values():
         game = root.get_child("GAME")
         assert int(game.get("launchID")) == 8  # max(5, 8)
@@ -654,7 +698,7 @@ def test_build_launch_id_is_max():
 
 def test_build_all_vessels_in_each_save():
     subs = {"wade": parse(SAVE_WADE), "ed": parse(SAVE_ED)}
-    _, rebuilt, _ = build(subs)
+    _, rebuilt, _, _ = build(subs)
     for player_id, root in rebuilt.items():
         fs = root.get_child("GAME").get_child("FLIGHTSTATE")
         vessel_names = [v.get("name") for v in fs.get_children("VESSEL")]
@@ -664,7 +708,7 @@ def test_build_all_vessels_in_each_save():
 
 def test_build_player_scenarios_kept():
     subs = {"wade": parse(SAVE_WADE), "ed": parse(SAVE_ED)}
-    _, rebuilt, _ = build(subs)
+    _, rebuilt, _, _ = build(subs)
     # Wade's save should have Wade's Funding (50000), not Ed's (75000)
     wade_game = rebuilt["wade"].get_child("GAME")
     funding = wade_game.get_child("SCENARIO")   # first scenario
@@ -677,7 +721,7 @@ def test_build_player_scenarios_kept():
 
 def test_build_merged_kerbals_in_each_save():
     subs = {"wade": parse(SAVE_WADE), "ed": parse(SAVE_ED)}
-    _, rebuilt, _ = build(subs)
+    _, rebuilt, _, _ = build(subs)
     for player_id, root in rebuilt.items():
         roster = root.get_child("GAME").get_child("ROSTER")
         names = [k.get("name") for k in roster.get_children("KERBAL")]
@@ -687,21 +731,41 @@ def test_build_merged_kerbals_in_each_save():
         assert "Ed Kerman" in names
 
 
-def test_build_orbit_advanced():
+def test_build_projects_orbit_into_recipient_subspace():
+    """Ed's station is projected to each recipient's own UT, not a shared one."""
     subs = {"wade": parse(SAVE_WADE), "ed": parse(SAVE_ED)}
-    _, rebuilt, _ = build(subs)
-    # Ed Station was orbiting — its EPH should now be canonical UT (2000)
-    wade_save = rebuilt["wade"].get_child("GAME").get_child("FLIGHTSTATE")
-    ed_station = next(
-        v for v in wade_save.get_children("VESSEL") if v.get("name") == "Ed Station"
-    )
-    orbit = ed_station.get_child("ORBIT")
-    assert float(orbit.get("EPH")) == pytest.approx(2000.0)
+    _, rebuilt, _, _ = build(subs)
+
+    def station_eph(player_id):
+        fs = rebuilt[player_id].get_child("GAME").get_child("FLIGHTSTATE")
+        vessel = next(
+            v for v in fs.get_children("VESSEL") if v.get("name") == "Ed Station"
+        )
+        return float(vessel.get_child("ORBIT").get("EPH"))
+
+    # Wade sits at 1000, so he sees the station as of 1000 (projected backward).
+    assert station_eph("wade") == pytest.approx(1000.0)
+    # Ed sits at 2000 and sees it at 2000.
+    assert station_eph("ed") == pytest.approx(2000.0)
+
+
+def test_build_projection_does_not_alias_vessels_between_saves():
+    """Each player's save must own its vessel nodes, or projection corrupts them."""
+    subs = {"wade": parse(SAVE_WADE), "ed": parse(SAVE_ED)}
+    _, rebuilt, _, _ = build(subs)
+
+    def station(player_id):
+        fs = rebuilt[player_id].get_child("GAME").get_child("FLIGHTSTATE")
+        return next(
+            v for v in fs.get_children("VESSEL") if v.get("name") == "Ed Station"
+        )
+
+    assert station("wade") is not station("ed")
 
 
 def test_build_universal_title():
     subs = {"wade": parse(SAVE_WADE), "ed": parse(SAVE_ED)}
-    universal, _, _ = build(subs)
+    universal, _, _, _ = build(subs)
     game = universal.get_child("GAME")
     assert "Universal State" in game.get("Title")
 
@@ -713,5 +777,5 @@ def test_build_empty_submissions_raises():
 
 def test_build_warnings_list():
     subs = {"wade": parse(SAVE_WADE), "ed": parse(SAVE_ED)}
-    _, _, warnings = build(subs)
+    _, _, warnings, _ = build(subs)
     assert isinstance(warnings, list)
