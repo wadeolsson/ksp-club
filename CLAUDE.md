@@ -23,10 +23,42 @@ Every player save has two layers:
 
 The merge pipeline:
 1. Extract each player's persistent layer (using `KSPClubScenario.OWNED_VESSELS/OWNED_KERBALS` as primary ownership source, `playerID` field as fallback)
-2. Skip PRELAUNCH vessels; purge Debris older than 21 KSP days
-3. Advance all vessel orbits to canonical UT (max UT across all submissions)
+2. Resolve each player's **subspace** — their own target UT (see below)
+3. Skip PRELAUNCH vessels; purge Debris older than 21 KSP days
 4. Merge vessels + Kerbals; strip stock Kerbals (Jeb/Val/Bill/Bob) entirely
-5. Rebuild each player's save = their persistent layer + updated universal world
+5. Rebuild each player's save = their persistent layer + the universe *projected
+   into their subspace*
+
+## Subspaces: per-player universe time
+
+Players are **not** dragged to a single canonical UT. Each keeps their own clock
+unless they ask to sync forward. `merge/subspace.py` owns this.
+
+Rules:
+1. **Time only moves forward.** A player is never rewound, in any mode. This is
+   what makes the merge unconditionally safe — nothing already in a save can be
+   un-happened.
+2. A player may voluntarily sync forward to another's subspace. That is how two
+   people get onto one clock for a live session.
+3. A craft exists in your subspace only if it had launched by your UT
+   (`lct <= target_ut`). Natural objects (`SpaceObject`) are exempt — asteroids
+   are not launched, and KSP stores their orbital epoch at spawn time, often far
+   in the future.
+
+Sync modes, per player in `players.json`:
+
+| `sync` | Effect |
+|---|---|
+| `free` | stay on your own clock (**default**, fully async) |
+| `leading` | jump to whoever is furthest ahead (the old behaviour) |
+| `<player_id>` | match that player's clock, forward only |
+
+Also `maxAdvance` (seconds) to cap catch-up per merge, and `horizon`
+(`strict`/`all`) to control whether a player who is far behind sees craft from
+their future at all.
+
+Projection is exact in both directions because `advance_vessel` propagates from
+each ORBIT's own `EPH` epoch, so no separate backward code path is needed.
 
 ## Repository Layout
 
@@ -37,6 +69,9 @@ merger/
     serializer.py    # Node tree → .sfs
   merge/
     layers.py        # PERSISTENT/DYNAMIC_SCENARIOS, extract(), vessel transfer handling
+                     #   Transaction (kind=fuel|launch); FuelTransaction is an alias
+    subspace.py      # per-player UT: resolve() sync modes, project_vessels()
+    launchsites.py   # home launch facility per agency, launch auditing
     time.py          # Kepler orbit advancement (BODY_MU table for all KSP bodies)
     vessels.py       # collect vessels, dedup by persistentId
     kerbals.py       # merge rosters, dedup names, exclude STOCK_KERBALS
@@ -44,7 +79,12 @@ merger/
     builder.py       # build() pipeline + _purge_old_debris()
   storage/
     git.py           # git pull/push on the saves repo
-  cli.py             # merge, validate, status, distribute, add-player commands
+  cli.py             # merge, validate, status, distribute, add-player,
+                     #   subspaces, sites, rendezvous commands
+
+live/
+  relay.py           # live session relay: TCP, newline-delimited JSON, stdlib only
+  README.md          # running a session, Tailscale setup for cross-house play
   config.py          # saves repo path resolution, player registry
 
 plugin/KSPClubPlugin/
@@ -64,6 +104,11 @@ plugin/KSPClubPlugin/
   AgencyCommNet.cs     # [Flight] — zeros antennaRelay.power for Neutral/Hostile vessels every 6s
   GitHubClient.cs      # UnityWebRequest GitHub Contents API (GetSha, DownloadFile, PutFile)
   SaveSyncUI.cs        # [SpaceCentre] — blue toolbar: submit save, open relations dialog, settings
+  LaunchSites.cs       # LaunchSiteRegistry (pad ownership, runtime site discovery)
+                       #   + LaunchSiteFees: charges for using another agency's pad
+  MiniJson.cs          # dependency-free JSON reader/writer; no KSP/Unity refs
+  LiveSessionClient.cs # relay TCP client on a background thread; no Unity calls
+  LiveSessionUI.cs     # [EveryScene] — presence, peer telemetry, drift, chat
   AssemblyInfo.cs
   KSPClubPlugin.csproj
 
@@ -77,8 +122,11 @@ docs/
   sfs-format.md        # .sfs grammar, VESSEL/ORBIT fields, scenario classification
 
 tests/
-  test_parser.py       # parser + serializer (13 tests)
-  test_merge.py        # layers, time, vessels, kerbals, mods, builder (46 tests, 3 skipped)
+  test_parser.py       # parser + serializer
+  test_merge.py        # layers, time, vessels, kerbals, mods, builder
+  test_subspace.py     # sync modes, projection, launch horizon, natural objects
+  test_launchsites.py  # pad ownership, auditing, distribution into saves
+  test_relay.py        # live relay over real sockets (no pytest-asyncio needed)
 ```
 
 ## Running Tests
@@ -122,6 +170,23 @@ Requires `dotnet` 7.0. KSP assemblies resolved from the default Mac Steam path a
 
 **Relations** — `Friendly / Neutral / Hostile` per player. Stored in `player.cfg` under `RELATIONS {}` block. Used by OrbitColors (brightness), AgencyCommNet (relay access), and VesselProtection (future: visibility).
 
+**Launch facilities** — each agency gets a home site in `players.json`
+(`launchSite`). The merger writes the whole pad map into every rebuilt save's
+`KSPClubScenario` as a `LAUNCH_SITES` block, so each player's game knows who
+owns what without a second sync channel. Launching from another agency's pad is
+*charged, not blocked*: the plugin records a `kind=launch` transaction and the
+merger settles it like a fuel sale. Latitude is the real mechanic — an
+equatorial pad is cheap to equatorial orbit, a northern one cheap to polar — so
+agencies specialise without a rule saying they must. Sites are discovered at
+runtime from `PSystemSetup.Instance.LaunchSites`, so Making History and Kerbal
+Konstructs pads work unchanged.
+
+**Live sessions** — on-rails state only (orbits, situations, altitudes), never
+in-bubble physics and never spawning peer craft into a save. The relay is
+disposable: it writes nothing the merge depends on, so losing it costs a session
+rather than a career. Plain TCP with newline-delimited JSON rather than
+WebSockets, because KSP's Mono runtime is unreliable about those.
+
 **Scenario classification** — `PERSISTENT_SCENARIOS` includes career progression, building levels, strategies, waypoints, sentinel targets, contract events, and `KSPClubScenario`. `DYNAMIC_SCENARIOS` is world state only (asteroids, CommNet, ROCs, resources, destructibles). Unknown scenarios default to persistent.
 
 **Stock Kerbals** — Jeb/Val/Bill/Bob stripped from all merged saves. New players get 4 random Kerbals auto-generated by `StarterKerbals` on first Space Center entry.
@@ -148,8 +213,20 @@ ksp-club-saves/
 cd ~/ksp-club
 ksp-club status      # who has submitted
 ksp-club validate    # check saves
+ksp-club subspaces   # where everyone's clock is
+ksp-club sites       # who owns which launch pad
 ksp-club merge       # pull → merge → push output
 ```
+
+Setting up a live session:
+
+```bash
+ksp-club rendezvous wade kent   # put them on one clock at the next merge
+ksp-club rendezvous --clear     # send everyone back to their own subspace
+python3 live/relay.py --key <word>
+```
+
+See `live/README.md`.
 
 ## Plugin Config (`player.cfg`)
 
@@ -158,6 +235,8 @@ Stored at `GameData/KSPClubPlugin/PluginData/player.cfg`. Fields:
 - `githubToken`, `repoOwner`, `repoName`, `saveName` — sync config
 - `lastOutputSha` — SHA of last downloaded output save (prevents re-prompting)
 - `RELATIONS {}` block — per-player Friendly/Neutral/Hostile stances
+- `liveHost`, `livePort`, `liveKey` — live session relay (host is a Tailscale
+  address when players are on different networks)
 
 ## Python Version Note
 
