@@ -75,6 +75,10 @@ namespace KSPClub
                     tx.Save(t);
                 }
             }
+
+            // Echo the launch-pad map back out so it survives an in-game save
+            // between merges.
+            LaunchSiteRegistry.Save(node);
         }
 
         public override void OnLoad(ConfigNode node)
@@ -109,6 +113,9 @@ namespace KSPClub
             if (txs != null)
                 foreach (ConfigNode t in txs.GetNodes("TX"))
                     _transactions.Add(TransactionRecord.Load(t));
+
+            // Who owns which launch pad — written here by the merger.
+            LaunchSiteRegistry.Load(node);
         }
 
         // ------------------------------------------------------------------ vessel ownership

@@ -77,6 +77,14 @@ namespace KSPClub
         public uint   TankerPersistentId  = 0;
         public double Timestamp           = 0;
 
+        /// <summary>"fuel" or "launch". Both move funds; only fuel drains a tanker.</summary>
+        public string Kind                = KindFuel;
+        /// <summary>Free text shown in the merge report, e.g. the craft that launched.</summary>
+        public string Note                = "";
+
+        public const string KindFuel   = "fuel";
+        public const string KindLaunch = "launch";
+
         public void Save(ConfigNode node)
         {
             node.AddValue("buyer",     Buyer);
@@ -86,6 +94,8 @@ namespace KSPClub
             node.AddValue("totalCost", TotalCost.ToString(System.Globalization.CultureInfo.InvariantCulture));
             node.AddValue("tankerPid", TankerPersistentId.ToString());
             node.AddValue("timestamp", Timestamp.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            node.AddValue("kind",      Kind);
+            if (!string.IsNullOrEmpty(Note)) node.AddValue("note", Note);
         }
 
         public static TransactionRecord Load(ConfigNode node)
@@ -104,6 +114,10 @@ namespace KSPClub
             double.TryParse(node.GetValue("timestamp") ?? "0",
                 System.Globalization.NumberStyles.Float,
                 System.Globalization.CultureInfo.InvariantCulture, out t.Timestamp);
+            // Older saves have no kind — they were all fuel sales.
+            t.Kind = node.GetValue("kind") ?? KindFuel;
+            if (string.IsNullOrEmpty(t.Kind)) t.Kind = KindFuel;
+            t.Note = node.GetValue("note") ?? "";
             return t;
         }
     }
