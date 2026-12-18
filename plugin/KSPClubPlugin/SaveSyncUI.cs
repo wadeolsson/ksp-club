@@ -84,6 +84,7 @@ namespace KSPClub
                     new DialogGUIButton("Submit My Save", OnSubmitClicked),
                     new DialogGUIButton("News",          ShowNewsDialog, true),
                     new DialogGUIButton("Relations",     ShowRelationsDialog, true),
+                    new DialogGUIButton("Live Session",  LiveSessionUI.Toggle, true),
                     new DialogGUIButton("Settings",      () => PlayerConfig.Instance?.ShowSetupDialog(), true),
                     new DialogGUIButton("Close",         null, true)
                 ),

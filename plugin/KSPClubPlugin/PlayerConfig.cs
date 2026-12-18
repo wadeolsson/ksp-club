@@ -31,6 +31,13 @@ namespace KSPClub
         public string RepoName    { get; private set; } = "ksp-club-saves";
         public string SaveName    { get; private set; } = "KSP_CLUB";
 
+        // Live session relay. Host is whoever is running live/relay.py — over
+        // Tailscale this is their 100.x.y.z address, so players in different
+        // houses connect without any port forwarding.
+        public string LiveHost { get; private set; } = "";
+        public int    LivePort { get; private set; } = 8787;
+        public string LiveKey  { get; private set; } = "";
+
         private string _lastOutputSha    = "";
         private string _lastNewsWeek     = "";
         private bool   _checkedThisSession;
@@ -621,6 +628,12 @@ namespace KSPClub
             _lastOutputSha = node.GetValue("lastOutputSha") ?? "";
             _lastNewsWeek  = node.GetValue("lastNewsWeek")  ?? "";
 
+            LiveHost = node.GetValue("liveHost") ?? "";
+            LiveKey  = node.GetValue("liveKey")  ?? "";
+            int livePort;
+            LivePort = int.TryParse(node.GetValue("livePort") ?? "", out livePort)
+                && livePort > 0 && livePort < 65536 ? livePort : 8787;
+
             _relations.Clear();
             ConfigNode? relNode = node.GetNode("RELATIONS");
             if (relNode != null)
@@ -646,6 +659,9 @@ namespace KSPClub
             node.AddValue("saveName",      SaveName);
             node.AddValue("lastOutputSha", _lastOutputSha);
             node.AddValue("lastNewsWeek",  _lastNewsWeek);
+            node.AddValue("liveHost",      LiveHost);
+            node.AddValue("livePort",      LivePort.ToString());
+            node.AddValue("liveKey",       LiveKey);
             if (_relations.Count > 0)
             {
                 ConfigNode relNode = node.AddNode("RELATIONS");
