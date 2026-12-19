@@ -1,6 +1,11 @@
 # Intel, sensors and reconnaissance
 
-Design notes. Nothing here is built yet.
+Design notes and rationale. Nothing here is built yet.
+
+The build plan that came out of these notes is in
+[intel-update-plan.md](intel-update-plan.md): phases, schemas, part
+waves and tests. Read that one to build; read this one to understand
+why it is shaped that way.
 
 ## The core idea
 
