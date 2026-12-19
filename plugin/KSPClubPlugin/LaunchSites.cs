@@ -139,19 +139,68 @@ namespace KSPClub
         /// <summary>Flat fee per launch from a pad you do not own.</summary>
         public const float BaseFee = 12000f;
 
+        /// <summary>
+        /// Vessel types that are never a launch in their own right. Debris
+        /// inherits launchedFrom from the craft it fell off, so without this a
+        /// three-stage rocket would be billed once per separation.
+        /// </summary>
+        private static readonly VesselType[] NotALaunch =
+        {
+            VesselType.Debris, VesselType.SpaceObject, VesselType.Flag,
+            VesselType.EVA, VesselType.DroppedPart, VesselType.Unknown,
+            VesselType.DeployedScienceController, VesselType.DeployedSciencePart,
+            VesselType.DeployedGroundPart,
+        };
+
+        /// <summary>Vessels already billed this session, by persistentId.</summary>
+        private static readonly HashSet<uint> _billed = new HashSet<uint>();
+
         void Start()
         {
+            // Two signals, because neither can be verified without the game
+            // running. onLaunch is semantically exact but reports a Part;
+            // onNewVesselCreated always fires but also fires on separation.
+            // Billing is deduplicated by persistentId, so whichever arrives
+            // first wins and the other is ignored.
+            GameEvents.onLaunch.Add(OnLaunchEvent);
             GameEvents.onNewVesselCreated.Add(OnNewVessel);
         }
 
         void OnDestroy()
         {
+            GameEvents.onLaunch.Remove(OnLaunchEvent);
             GameEvents.onNewVesselCreated.Remove(OnNewVessel);
         }
 
-        void OnNewVessel(Vessel vessel)
+        void OnLaunchEvent(EventReport report)
+        {
+            // A launch is unambiguous here, so the vessel need not still be
+            // sitting on the pad by the time we look.
+            TryBill(report?.origin?.vessel, requirePrelaunch: false);
+        }
+
+        void OnNewVessel(Vessel vessel) => TryBill(vessel, requirePrelaunch: true);
+
+        /// <summary>
+        /// Bill a launch-services fee, if this really is a launch from a pad
+        /// belonging to another agency.
+        /// </summary>
+        /// <param name="requirePrelaunch">
+        /// Insist the vessel is still on the pad. Needed when the caller is
+        /// onNewVesselCreated, which also fires on stage separation and on
+        /// undocking — both of which inherit launchedFrom from their parent and
+        /// would otherwise be billed as fresh launches.
+        /// </param>
+        void TryBill(Vessel? vessel, bool requirePrelaunch)
         {
             if (vessel == null) return;
+
+            if (requirePrelaunch && vessel.situation != Vessel.Situations.PRELAUNCH)
+                return;
+
+            if (System.Array.IndexOf(NotALaunch, vessel.vesselType) >= 0) return;
+
+            if (!_billed.Add(vessel.persistentId)) return;
 
             var cfg = PlayerConfig.Instance;
             if (cfg == null || string.IsNullOrEmpty(cfg.PlayerId)) return;
