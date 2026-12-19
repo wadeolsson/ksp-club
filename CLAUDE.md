@@ -197,10 +197,13 @@ WebSockets, because KSP's Mono runtime is unreliable about those.
 ksp-club-saves/
   submissions/<id>/persistent.sfs   ← player uploads (in-game toolbar or GitHub Desktop)
   output/<id>/persistent.sfs        ← rebuilt save after merge (auto-downloaded by plugin)
+  output/<id>/news.json             ← that player's own news feed (see below)
   universal/persistent.sfs          ← canonical world state
+  news/latest.json                  ← PUBLIC events only (safe for Discord)
   config/
     players.json    ← {id, displayName, agencyName}
     modlist.txt     ← allowed part names (empty = disabled)
+    intel.json      ← fog-of-war tunables (optional; defaults are the spec)
   .github/workflows/merge.yml       ← auto-merge on all-submitted push or Sunday 23:00 UTC
 ```
 
@@ -216,6 +219,7 @@ ksp-club validate    # check saves
 ksp-club subspaces   # where everyone's clock is
 ksp-club sites       # who owns which launch pad
 ksp-club merge       # pull → merge → push output
+ksp-club leaks       # what each output gives away about everybody else
 ```
 
 Setting up a live session:
@@ -227,6 +231,39 @@ python3 live/relay.py --key <word>
 ```
 
 See `live/README.md`.
+
+## Per-recipient news and the disclosure audit
+
+The news feed used to go out identically to everyone, which announced every
+launch, orbit and landing to the whole club — exactly what a detection sensor
+is meant to earn. `merger/merge/news.py` now tags each event:
+
+- **`public`** — Hall of Fame firsts, Kerbal hires and deaths. Everyone hears
+  these. A first claimed in silence is no fun, and who you hired says nothing
+  about where your hardware is.
+- **`observable`** — launches, orbit changes, landings, dockings. These carry a
+  `subject` (the player they expose) and a `vesselId`.
+
+`merger/merge/visibility.py` decides who hears an observable event. **The owner
+decides**: if X has declared Friendly toward P, P hears about X's programme.
+That is one-way on purpose — declaring friendship is an act of disclosure, not
+a demand for it, which is what gives a player a reason to ask for reciprocity.
+Full *vessel* truth still needs mutual friendship.
+
+Relations are declared in the plugin's Relations dialog, stored in
+`player.cfg`, and echoed into each save's `KSPClubScenario` as
+`DECLARED_RELATIONS` so the merger can read them. The merger never writes them
+back; `player.cfg` is the source of truth.
+
+`ksp-club leaks` reads the distributed output back off disk and reports, for
+every name in it, whether the recipient is entitled to know it. This is the
+only honest test of fog of war, because fog of war is enforced by what the
+merger writes, not by the plugin or by good manners. Today it reports a large
+number — that is the Phase 1 scoreboard, not a bug. `--strict` exits 1 and is
+meant for CI once Phase 1 lands.
+
+See `docs/intel-update-plan.md` for the whole build plan and
+`docs/intel-and-sensors.md` for why it is shaped that way.
 
 ## Plugin Config (`player.cfg`)
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 from datetime import date
 from merger.sfs.parser import Node
+from merger.merge.visibility import OBSERVABLE, PUBLIC
 
 
 # REF index → body name (matches time.py BODY_MU keys)
@@ -46,11 +47,16 @@ def generate(
 ) -> dict:
     """
     Diff old and new universal states. Returns a news dict:
-    { "week": "YYYY-MM-DD", "events": [{player, agency, text}, ...] }
+    { "week": "YYYY-MM-DD", "events": [{player, agency, text, visibility, ...}] }
 
     `records` carries hall-of-fame announcements from this merge. They lead the
     feed, because a first is the only thing in the club that can never happen
     again.
+
+    Every event carries a `visibility`: PUBLIC events go to everyone, and
+    OBSERVABLE ones carry a `subject` (the player whose programme it exposes)
+    and a `vesselId`, so `visibility.split_news` can decide who hears them.
+    This function builds the whole truth; it never filters.
     """
     player_map = {p["id"]: p for p in players}
 
@@ -66,7 +72,10 @@ def generate(
 
     # --- hall of fame: a first can never happen again, so it leads ---
     for line in (records or []):
-        events.append({"player": "", "agency": "KSP CLUB", "text": line})
+        events.append({
+            "player": "", "agency": "KSP CLUB", "text": line,
+            "visibility": PUBLIC,
+        })
 
     # --- vessel events ---
     for pid, vessel in new_vessels.items():
@@ -90,7 +99,10 @@ def generate(
             text = _sit_change_line(agency, name, vtype, old_sit, sit, vessel)
 
         if text:
-            events.append({"player": player_id, "agency": agency, "text": text})
+            events.append({
+                "player": player_id, "agency": agency, "text": text,
+                "visibility": OBSERVABLE, "subject": player_id, "vesselId": pid,
+            })
 
     # Recovered/lost vessels
     for pid, vessel in old_vessels.items():
@@ -104,9 +116,12 @@ def generate(
         agency = player.get("agencyName", player_id)
         name   = vessel.get("name", "Unknown")
         events.append({
-            "player": player_id,
-            "agency": agency,
-            "text":   f"{agency} recovers {name}.",
+            "player":     player_id,
+            "agency":     agency,
+            "text":       f"{agency} recovers {name}.",
+            "visibility": OBSERVABLE,
+            "subject":    player_id,
+            "vesselId":   pid,
         })
 
     # --- Kerbal events ---
@@ -120,7 +135,12 @@ def _kerbal_events(
     new_game: "Node | None",
     player_map: dict,
 ) -> list[dict]:
-    """Detect Kerbal hires and deaths by diffing the ROSTER blocks."""
+    """
+    Detect Kerbal hires and deaths by diffing the ROSTER blocks.
+
+    These stay public. Who you hired says nothing about where your hardware is,
+    and a funeral the rest of the club never hears about is a sadder game.
+    """
     if new_game is None:
         return []
 
@@ -157,6 +177,7 @@ def _kerbal_events(
                 "player": player_id,
                 "agency": agency,
                 "text":   f"{agency} welcomes {name}{role} to their astronaut corps!",
+                "visibility": PUBLIC,
             })
         elif state == "Dead" and old_kerbals.get(name, "") != "Dead":
             # Kerbal died this week
@@ -164,6 +185,7 @@ def _kerbal_events(
                 "player": player_id,
                 "agency": agency,
                 "text":   f"TRAGEDY: {name} of {agency} did not return.",
+                "visibility": PUBLIC,
             })
 
     return events

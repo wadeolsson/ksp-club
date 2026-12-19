@@ -779,3 +779,35 @@ def test_build_warnings_list():
     subs = {"wade": parse(SAVE_WADE), "ed": parse(SAVE_ED)}
     _, _, warnings, _ = build(subs)
     assert isinstance(warnings, list)
+
+
+# ------------------------------------------------------------------ debris lifetime
+
+def test_debris_lifetime_is_configurable():
+    """
+    Clutter is cover once sensors exist, so the club can keep it longer.
+    """
+    from merger.merge.builder import _purge_old_debris
+    from merger.sfs.parser import Node
+
+    old_junk = Node("VESSEL")
+    old_junk.set("type", "Debris")
+    old_junk.set("lct", "0")
+    now = 30 * 6 * 3600  # 30 KSP days later
+
+    kept, removed = _purge_old_debris([old_junk], now, 21 * 6 * 3600)
+    assert (len(kept), removed) == (0, 1)
+
+    kept, removed = _purge_old_debris([old_junk], now, 60 * 6 * 3600)
+    assert (len(kept), removed) == (1, 0)
+
+
+def test_debris_is_kept_forever_when_the_age_is_zero():
+    from merger.merge.builder import _purge_old_debris
+    from merger.sfs.parser import Node
+
+    junk = Node("VESSEL")
+    junk.set("type", "Debris")
+    junk.set("lct", "0")
+    kept, removed = _purge_old_debris([junk], 10_000_000.0, 0)
+    assert (len(kept), removed) == (1, 0)

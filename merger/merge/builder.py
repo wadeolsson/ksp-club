@@ -35,6 +35,7 @@ def build(
     allowed_parts: set[str] | None = None,
     sync_config: dict[str, dict] | None = None,
     launch_sites: dict[str, str] | None = None,
+    debris_max_age_days: float | None = None,
 ) -> tuple[Node, dict[str, Node], list[str], dict[str, subspace_mod.Subspace]]:
     """
     Run the full merge pipeline.
@@ -48,6 +49,8 @@ def build(
                         per-player subspace sync settings from players.json
         launch_sites:   {player_id: home launch site} — distributed into every
                         rebuilt save so each player's game knows who owns which pad
+        debris_max_age_days: how long debris survives before the merger sweeps
+                        it up (default DEBRIS_MAX_AGE_DAYS; 0 keeps it forever)
 
     Returns:
         (universal_root, {player_id: rebuilt_save_root}, warnings, subspaces)
@@ -81,7 +84,11 @@ def build(
     contrib_list = list(contributions.values())
     all_vessels, vessel_warnings = collect_vessels(contrib_list)
     warnings.extend(vessel_warnings)
-    all_vessels, debris_removed = _purge_old_debris(all_vessels, canonical_ut)
+    debris_age = (DEBRIS_MAX_AGE_DAYS if debris_max_age_days is None
+                  else debris_max_age_days)
+    all_vessels, debris_removed = _purge_old_debris(
+        all_vessels, canonical_ut, debris_age * KSP_DAY_SECONDS,
+    )
     if debris_removed:
         warnings.append(f"Removed {debris_removed} old debris vessel(s) from the universe.")
 
@@ -404,16 +411,28 @@ def _copy_child(src: Node, dst: Node, name: str) -> None:
         dst.children.append(copy.deepcopy(child))
 
 
+# How long debris survives before the merger sweeps it up. Three seasons at a
+# merge a week. Clutter is not only clutter once sensors exist: a chaff cloud
+# or a spent stage left in a useful orbit is cover, so this is deliberately
+# generous and deliberately tunable (config/intel.json: debrisMaxAgeDays).
+DEBRIS_MAX_AGE_DAYS = 21.0
+
+KSP_DAY_SECONDS = 6 * 3600
+
+
 def _purge_old_debris(
     vessels: list[Node],
     canonical_ut: float,
-    max_age_seconds: float = 21 * 6 * 3600,  # 21 KSP days
+    max_age_seconds: float = DEBRIS_MAX_AGE_DAYS * KSP_DAY_SECONDS,
 ) -> tuple[list[Node], int]:
     """
     Remove Debris-type vessels older than max_age_seconds from the vessel list.
     Age is calculated as canonical_ut - lct (launch counter time = when it was created).
+    A max_age_seconds of 0 or less keeps everything forever.
     Returns (filtered_vessels, count_removed).
     """
+    if max_age_seconds <= 0:
+        return list(vessels), 0
     kept = []
     removed = 0
     for vessel in vessels:

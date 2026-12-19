@@ -1,0 +1,129 @@
+"""
+What does each player's output actually give away?
+
+Fog of war is not enforced by the plugin or by good manners. It is enforced by
+what the merger writes into each save. So the only honest test of it is to
+read the written output back and ask, for every name in it: is this recipient
+entitled to know that?
+
+Today the answer is "no, and there are hundreds of them" — every player's save
+carries every rival vessel at full detail. That is the state Phase 1 exists to
+fix, and this module is how you watch the number fall. Run it after a merge:
+
+    ksp-club leaks            # report
+    ksp-club leaks --strict   # exit 1 if anything leaks (for CI, after Phase 1)
+
+A leak here is not a bug in the merge. It is the merge working as currently
+designed, measured.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from merger.merge.visibility import Relations, can_hear
+from merger.sfs.parser import Node
+
+
+# What a recipient may see about a rival, by category.
+VESSEL = "vessel"
+KERBAL = "kerbal"
+NEWS   = "news"
+
+
+@dataclass
+class Exposure:
+    """One fact in one player's output that belongs to somebody else."""
+    recipient: str
+    subject:   str     # the player it exposes
+    kind:      str     # VESSEL | KERBAL | NEWS
+    detail:    str     # vessel name, Kerbal name, or news text
+
+    def __str__(self) -> str:
+        return f"{self.recipient} ← {self.subject}: {self.kind} {self.detail!r}"
+
+
+@dataclass
+class LeakReport:
+    leaked:    list[Exposure] = field(default_factory=list)
+    permitted: list[Exposure] = field(default_factory=list)
+
+    @property
+    def clean(self) -> bool:
+        return not self.leaked
+
+    def by_recipient(self) -> dict[str, list[Exposure]]:
+        out: dict[str, list[Exposure]] = {}
+        for e in self.leaked:
+            out.setdefault(e.recipient, []).append(e)
+        return out
+
+    def counts(self) -> dict[tuple[str, str, str], int]:
+        """(recipient, subject, kind) → how many."""
+        out: dict[tuple[str, str, str], int] = {}
+        for e in self.leaked:
+            key = (e.recipient, e.subject, e.kind)
+            out[key] = out.get(key, 0) + 1
+        return out
+
+
+def audit(
+    outputs: dict[str, Node],
+    players: list[dict] | None = None,
+    relations: Relations | None = None,
+    feeds: dict[str, dict] | None = None,
+    knowledge: dict[str, set] | None = None,
+) -> LeakReport:
+    """
+    Scan each rebuilt save (and optionally each news feed) for facts the
+    recipient should not hold.
+
+    `outputs` maps player id to their rebuilt save root. Entitlement to another
+    agency's vessels and crew requires *mutual* friendship: a one-way
+    declaration shares your own programme, it does not open theirs.
+    """
+    relations = relations or Relations()
+    known_ids = set(outputs) | {p["id"] for p in (players or [])}
+    report = LeakReport()
+
+    for recipient, root in outputs.items():
+        game = root.get_child("GAME")
+        if game is None:
+            continue
+
+        entitled = relations.mutually_friendly
+
+        flightstate = game.get_child("FLIGHTSTATE")
+        if flightstate is not None:
+            for vessel in flightstate.get_children("VESSEL"):
+                owner = vessel.get("playerID", "")
+                if not owner or owner == recipient or owner not in known_ids:
+                    continue
+                exposure = Exposure(recipient, owner, VESSEL,
+                                    vessel.get("name", "(unnamed)"))
+                bucket = report.permitted if entitled(recipient, owner) else report.leaked
+                bucket.append(exposure)
+
+        roster = game.get_child("ROSTER")
+        if roster is not None:
+            for kerbal in roster.get_children("KERBAL"):
+                owner = kerbal.get("playerID", "")
+                if not owner or owner == recipient or owner not in known_ids:
+                    continue
+                exposure = Exposure(recipient, owner, KERBAL,
+                                    kerbal.get("name", "(unnamed)"))
+                bucket = report.permitted if entitled(recipient, owner) else report.leaked
+                bucket.append(exposure)
+
+    for recipient, feed in (feeds or {}).items():
+        for event in feed.get("events", []):
+            subject = event.get("subject") or event.get("player") or ""
+            if not subject or subject == recipient:
+                continue
+            exposure = Exposure(recipient, subject, NEWS, event.get("text", ""))
+            if can_hear(event, recipient, relations, knowledge):
+                report.permitted.append(exposure)
+            else:
+                report.leaked.append(exposure)
+
+    return report

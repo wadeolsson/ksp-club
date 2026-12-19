@@ -12,11 +12,12 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from datetime import date, datetime
 from pathlib import Path
 
-from merger.sfs.parser import parse
+from merger.sfs.parser import Node, parse
 from merger.sfs.serializer import serialize
 from merger.merge.builder import build
 from merger.merge.mods import load_modlist
@@ -161,6 +162,21 @@ def _make_parser() -> argparse.ArgumentParser:
     p_rec.add_argument(
         "--unclaimed", action="store_true",
         help="show the milestones still up for grabs",
+    )
+
+    # leaks
+    p_leak = sub.add_parser(
+        "leaks",
+        help="what each player's output gives away about everybody else",
+    )
+    _add_repo(p_leak)
+    p_leak.add_argument(
+        "--strict", action="store_true",
+        help="exit 1 if anything leaks (for CI, once fog of war is in)",
+    )
+    p_leak.add_argument(
+        "--detail", action="store_true",
+        help="list every exposed name instead of counting them",
     )
 
     # rendezvous
@@ -353,8 +369,9 @@ def cmd_merge(args: argparse.Namespace) -> int:
         print(_err("\nNo submissions found. Nothing to merge."))
         return 1
 
-    # 3. Load mod list
+    # 3. Load mod list and fog-of-war tunables
     allowed_parts = load_modlist(str(config.modlist_file))
+    intel_cfg     = config.load_intel()
 
     # 4. Run merge
     print(f"\nMerging {len(submissions)} submission(s)...")
@@ -365,6 +382,7 @@ def cmd_merge(args: argparse.Namespace) -> int:
             allowed_parts=allowed_parts or None,
             sync_config={p["id"]: p for p in players},
             launch_sites=launchsites.home_sites(players),
+            debris_max_age_days=intel_cfg.get("debrisMaxAgeDays"),
         )
     except Exception as exc:
         print(_err(f"Merge failed: {exc}"))
@@ -419,12 +437,28 @@ def cmd_merge(args: argparse.Namespace) -> int:
             _write_save(out_path, save_root)
             print(f"  → output/{pid}/persistent.sfs")
 
-        # News feed
+        # News feed. One truthful feed is generated, then split: each player
+        # gets only what they own, are told, or saw. news/latest.json keeps
+        # just the public events, because the whole repo is readable and the
+        # Discord webhook posts from it.
         from merger.merge.news import generate as gen_news, write as write_news
-        news = gen_news(old_universal, universal, players, records=new_records)
+        from merger.merge import visibility
+
+        news      = gen_news(old_universal, universal, players, records=new_records)
+        relations = visibility.Relations.from_contributions(contributions.values())
+        feeds     = visibility.split_news(news, contributions.keys(), relations)
+        public    = visibility.public_news(news)
+
+        for pid, feed in feeds.items():
+            feed_path = config.output_dir / pid / "news.json"
+            write_news(feed, str(feed_path))
+            print(f"  → output/{pid}/news.json  ({len(feed['events'])} event(s))")
+
         news_path = str(config.saves_repo / "news" / "latest.json")
-        write_news(news, news_path)
-        print(f"  → news/latest.json  ({len(news['events'])} event(s))")
+        write_news(public, news_path)
+        withheld = len(news["events"]) - len(public["events"])
+        print(f"  → news/latest.json  ({len(public['events'])} public event(s)"
+              f", {withheld} withheld)")
 
         # 6. Git push
         if not args.no_git:
@@ -944,6 +978,87 @@ def cmd_records(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_leaks(args: argparse.Namespace) -> int:
+    """
+    Read the distributed output back and report what it discloses.
+
+    This reads files, not memory, so it tests the merge as players receive it.
+    """
+    from merger.merge import leaks as leaks_mod
+    from merger.merge.visibility import Relations
+
+    config = _load_config(args)
+    config.validate()
+    players = config.load_players()
+
+    outputs: dict[str, Node] = {}
+    feeds:   dict[str, dict] = {}
+    for player in players:
+        pid = player["id"]
+        save_path = config.output_path(pid)
+        if save_path.exists():
+            with open(save_path, encoding="utf-8") as f:
+                outputs[pid] = parse(f.read())
+        feed_path = config.output_dir / pid / "news.json"
+        if feed_path.exists():
+            with open(feed_path, encoding="utf-8") as f:
+                feeds[pid] = json.load(f)
+
+    if not outputs:
+        print(_warn("No output saves found. Run a merge first."))
+        return 0
+
+    # Relations come from the submissions, because that is where the players
+    # declare them; the output saves only echo them back.
+    contributions = []
+    for player in players:
+        pid = player["id"]
+        sub_path = config.submission_path(pid)
+        if not sub_path.exists():
+            continue
+        with open(sub_path, encoding="utf-8") as f:
+            contributions.append(extract(parse(f.read()), pid, claim_untagged=False))
+    relations = Relations.from_contributions(contributions)
+
+    report = leaks_mod.audit(outputs, players, relations, feeds)
+    names  = {p["id"]: p.get("agencyName", p["id"]) for p in players}
+
+    print()
+    print(_hi("Disclosure audit"))
+    print()
+
+    if report.clean:
+        print(f"  {_ok('No leaks.')} Every name in every output is one its "
+              "recipient is entitled to.")
+    elif args.detail:
+        for recipient, exposures in sorted(report.by_recipient().items()):
+            print(f"  {_hi(names.get(recipient, recipient))} can see:")
+            for e in exposures:
+                print(f"    {e.kind:6s} {e.detail}  (owned by {names.get(e.subject, e.subject)})")
+            print()
+    else:
+        counts = report.counts()
+        width  = max(len(names.get(r, r)) for r, _, _ in counts)
+        for (recipient, subject, kind), n in sorted(counts.items()):
+            print(f"  {names.get(recipient, recipient):{width}s} ← "
+                  f"{names.get(subject, subject):{width}s} "
+                  f"{n:4d} {kind}{'s' if n != 1 else ''}")
+        print()
+        print(f"  {_warn(str(len(report.leaked)) + ' disclosure(s)')}, "
+              f"{len(report.permitted)} permitted by friendship")
+
+    print()
+    print("Mutual friendship entitles both sides to the full truth. Everything")
+    print("else counted here is what fog of war has yet to take away: this")
+    print("number is the Phase 1 scoreboard, and it should fall to the")
+    print("friendly-only remainder.")
+    print()
+
+    if args.strict and not report.clean:
+        return 1
+    return 0
+
+
 def main() -> None:
     parser = _make_parser()
     args   = parser.parse_args()
@@ -958,6 +1073,7 @@ def main() -> None:
         "sites":      cmd_sites,
         "rendezvous": cmd_rendezvous,
         "records":    cmd_records,
+        "leaks":      cmd_leaks,
     }
 
     handler = commands.get(args.command)

@@ -74,6 +74,20 @@ namespace KSPClub
             Debug.Log($"[KSPClub] Relation toward '{playerId}' set to {relation}");
         }
 
+        /// <summary>
+        /// Echo the declared stances into the save so the merger can decide who
+        /// hears what in the news feed. One-way by design: this is what *this*
+        /// player declares, not what anybody declares about them. player.cfg
+        /// stays the source of truth, so nothing reads this back.
+        /// </summary>
+        public void WriteRelationsTo(ConfigNode node)
+        {
+            ConfigNode rel = node.AddNode("DECLARED_RELATIONS");
+            foreach (var kvp in _relations)
+                if (!string.IsNullOrEmpty(kvp.Key) && kvp.Key != PlayerId)
+                    rel.AddValue(kvp.Key, kvp.Value.ToString());
+        }
+
         private static string ConfigPath =>
             Path.Combine(KSPUtil.ApplicationRootPath,
                 "GameData/KSPClubPlugin/PluginData/player.cfg");
@@ -423,8 +437,15 @@ namespace KSPClub
 
         IEnumerator DownloadNews(GitHubClient client)
         {
+            // Your own feed first: it carries the events only you are entitled
+            // to hear. news/latest.json is the public remainder, and is the
+            // fallback for a merge run before per-recipient feeds existed.
             byte[]? data = null;
-            yield return client.DownloadFile("news/latest.json", bytes => data = bytes);
+            if (!string.IsNullOrEmpty(PlayerId))
+                yield return client.DownloadFile($"output/{PlayerId}/news.json",
+                                                 bytes => data = bytes);
+            if (data == null)
+                yield return client.DownloadFile("news/latest.json", bytes => data = bytes);
             if (data == null) yield break;
 
             try

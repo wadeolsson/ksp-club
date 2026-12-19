@@ -79,6 +79,10 @@ namespace KSPClub
             // Echo the launch-pad map back out so it survives an in-game save
             // between merges.
             LaunchSiteRegistry.Save(node);
+
+            // Who this player considers a friend. The merger reads it to decide
+            // which news events reach whom.
+            PlayerConfig.Instance?.WriteRelationsTo(node);
         }
 
         public override void OnLoad(ConfigNode node)

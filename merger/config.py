@@ -45,6 +45,11 @@ class Config:
         return self.saves_repo / "config" / "modlist.txt"
 
     @property
+    def intel_file(self) -> Path:
+        """Tunables for fog of war. Absent is fine; the defaults are the spec."""
+        return self.saves_repo / "config" / "intel.json"
+
+    @property
     def records_file(self) -> Path:
         """The club's hall of fame. Claims are permanent, so this is its memory."""
         return self.saves_repo / "records" / "halloffame.json"
@@ -63,6 +68,18 @@ class Config:
         with open(self.players_file, encoding="utf-8") as f:
             data = json.load(f)
         return data["players"]
+
+    def load_intel(self) -> dict:
+        """
+        Read config/intel.json, or return {} if the club has not written one.
+
+        A malformed file is louder than a missing one on purpose: a typo that
+        silently reverted a tuned tolerance would be very hard to notice.
+        """
+        if not self.intel_file.exists():
+            return {}
+        with open(self.intel_file, encoding="utf-8") as f:
+            return json.load(f)
 
     def save_players(self, players: list[dict]) -> None:
         with open(self.players_file, "w", encoding="utf-8") as f:

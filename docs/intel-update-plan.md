@@ -84,6 +84,14 @@ permissions. Pick one option and record the decision in the saves repo README.
 
 ### 0.2 Per-recipient news
 
+**Built.** `merger/merge/visibility.py`, `ksp-club leaks`. One decision was
+forced while implementing it and is worth recording: disclosure is **one-way**
+and the *owner* grants it. If X declares Friendly toward P, P hears about X's
+programme; P declaring Friendly toward X buys P nothing. Full vessel truth
+still needs mutual friendship, as the diplomacy table says. Relations now ride
+into the save as `DECLARED_RELATIONS`, because they previously lived only in
+`player.cfg` where the merger could never see them.
+
 The news feed currently announces launches, orbits and landings to everyone,
 which gives away exactly what launch detection is meant to earn.
 
@@ -99,6 +107,9 @@ which gives away exactly what launch detection is meant to earn.
   deliberate announcement, and it's fun.
 
 ### 0.3 Debris cleanup
+
+**Built.** `debrisMaxAgeDays` in `config/intel.json`; the default of 21 KSP
+days is unchanged, and 0 keeps debris forever.
 
 The planned debris cleanup removes the clutter that "bury the signal" relies
 on. Change it to remove debris only after N seasons (default 3, configurable in
@@ -811,7 +822,7 @@ ends playable: the club can run a season on it.
 
 | Phase | Scope | Side | Done when |
 |---|---|---|---|
-| 0 | Repo secrecy decision (+ encryption if Option A), per-recipient news, debris cleanup change | Merger, plugin (crypto) | A player can't learn a rival's vessel from the repo or the news |
+| 0 | Repo secrecy decision (+ encryption if Option A), ~~per-recipient news~~, ~~debris cleanup change~~ | Merger, plugin (crypto) | A player can't learn a rival's vessel from the repo or the news |
 | 1 | Catalogue, tiers, projection with placeholder part, tracking station baseline | Merger + `KSPClub.Contact` part cfg | Rivals appear as stale "Contact N" ghosts; Friendly agencies see each other fully |
 | 2 | Patched-conic propagation, manoeuvre and identity detection | Merger | "Contact lost: burned between X and Y" appears in news, with no false alarms over a test season |
 | 3 | `sensors.json` generation, detection rules, RCS, passive coverage sampling | Merger + tools | Fixture tests prove each rule; merge time stays under 2 minutes for 6 players |
@@ -844,7 +855,8 @@ merger, one in Unity.
   real parts.
 - **Leak test:** for every output save and news file, scan for any rival
   `persistentId`, vessel name or Kerbal name the recipient shouldn't know. Run
-  in CI on every merge.
+  in CI on every merge. **Built** as `merger/merge/leaks.py` and
+  `ksp-club leaks --strict`; it reports today and gates once Phase 1 lands.
 - **Detection rules:** table-driven tests per sensor with geometry known to
   pass and fail (just inside and just outside range, sunlit and dark, ceiling).
 - **Determinism:** the same inputs produce byte-identical outputs.
