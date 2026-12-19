@@ -22,6 +22,7 @@ from merger.merge.builder import build
 from merger.merge.mods import load_modlist
 from merger.merge.layers import extract
 from merger.merge import launchsites
+from merger.merge import records
 import merger.config as cfg
 import merger.storage.git as git
 
@@ -149,6 +150,17 @@ def _make_parser() -> argparse.ArgumentParser:
         "--max-advance", metavar="DAYS", type=float,
         help="cap how many KSP days this player can be pulled forward per merge "
              "(0 = no cap)",
+    )
+
+    # records
+    p_rec = sub.add_parser(
+        "records", help="the club hall of fame: who got there first",
+    )
+    _add_repo(p_rec)
+    _add_no_git(p_rec)
+    p_rec.add_argument(
+        "--unclaimed", action="store_true",
+        help="show the milestones still up for grabs",
     )
 
     # rendezvous
@@ -359,7 +371,20 @@ def cmd_merge(args: argparse.Namespace) -> int:
         return 1
 
     _print_subspaces(subspaces, players)
-    _print_launch_report(submissions, players, config, args)
+
+    # Both the launch audit and the hall of fame read the submissions, so
+    # extract once and share.
+    contributions = {}
+    for pid, root in submissions.items():
+        try:
+            contributions[pid] = extract(
+                root, pid, getattr(args, "claim_untagged", True)
+            )
+        except Exception:
+            continue
+
+    _print_launch_report(contributions, players, config)
+    new_records = _update_records(contributions, players, config, args)
 
     if warnings:
         print(f"\n{_warn(f'Warnings ({len(warnings)}):')} ")
@@ -396,7 +421,7 @@ def cmd_merge(args: argparse.Namespace) -> int:
 
         # News feed
         from merger.merge.news import generate as gen_news, write as write_news
-        news = gen_news(old_universal, universal, players)
+        news = gen_news(old_universal, universal, players, records=new_records)
         news_path = str(config.saves_repo / "news" / "latest.json")
         write_news(news, news_path)
         print(f"  → news/latest.json  ({len(news['events'])} event(s))")
@@ -654,19 +679,9 @@ def _previous_universal_ut(config) -> float:
         return 0.0
 
 
-def _print_launch_report(submissions: dict, players: list[dict], config, args) -> None:
+def _print_launch_report(contributions: dict, players: list[dict], config) -> None:
     """Show where each agency launched from since the last merge."""
     since = _previous_universal_ut(config)
-
-    contributions = {}
-    for pid, root in submissions.items():
-        try:
-            contributions[pid] = extract(
-                root, pid, getattr(args, "claim_untagged", True)
-            )
-        except Exception:
-            continue
-
     audit = launchsites.audit(contributions, players, since_ut=since)
     if not audit.by_player and not audit.warnings:
         return
@@ -825,6 +840,110 @@ def cmd_rendezvous(args: argparse.Namespace) -> int:
     return 0
 
 
+# ---------------------------------------------------------------------------
+# Hall of fame
+# ---------------------------------------------------------------------------
+
+def _update_records(
+    contributions: dict, players: list[dict], config, args
+) -> list[str]:
+    """
+    Award any newly reached milestones and report them.
+
+    Returns the announcement lines, so the news feed can carry them too.
+    """
+    hof = records.HallOfFame.load(config.records_file)
+    before = set(hof.claims)
+
+    announcements = records.update(hof, contributions, date.today().isoformat())
+
+    if announcements:
+        print("\n" + _ok("NEW RECORDS"))
+        for line in announcements:
+            print(f"  {_ok('*')} {line}")
+
+    if not args.dry_run:
+        hof.write(config.records_file)
+
+    # Standings, but only once there is something to stand on.
+    if hof.claims:
+        names = {p["id"]: p.get("displayName", p["id"]) for p in players}
+        print("\nStandings:")
+        for pid, firsts, points in hof.standings([p["id"] for p in players]):
+            flag = _ok(" <-- new") if any(
+                hof.claims[k].player == pid and k not in before
+                for k in hof.claims
+            ) else ""
+            print(f"  {names.get(pid, pid):12s} {firsts:3d} firsts  {points:5d} pts{flag}")
+
+    return announcements
+
+
+def cmd_records(args: argparse.Namespace) -> int:
+    """Show the club hall of fame."""
+    config = _load_config(args)
+    players = config.load_players()
+    names = {p["id"]: p.get("displayName", p["id"]) for p in players}
+
+    hof = records.HallOfFame.load(config.records_file)
+
+    if args.unclaimed:
+        open_keys = [
+            key for key, _, _ in records.MILESTONES if key not in hof.claims
+        ]
+        print("Still up for grabs")
+        print("=" * 56)
+        if not open_keys:
+            print("  Nothing. Every milestone has been claimed.")
+            return 0
+        for key in open_keys:
+            print(f"  {records.display_name(key):34s} {records.points(key):4d} pts")
+        print()
+        print(f"{len(open_keys)} milestone(s) unclaimed.")
+        return 0
+
+    if not hof.claims:
+        print("No records yet. Run a merge to start the race.")
+        return 0
+
+    print("KSP CLUB — Hall of Fame")
+    print("=" * 72)
+    for key in sorted(hof.claims, key=records.sort_order):
+        claim = hof.claims[key]
+        holder = names.get(claim.player, claim.player)
+        when = records.format_program_time(claim.program_ut)
+
+        print(f"  {records.display_name(key):34s} {holder:12s} "
+              f"{when:>8s}  {records.points(key):4d} pts")
+
+        # Anyone who got there later, and how their programme compared.
+        chasers = [
+            (p, ut) for p, ut in hof.fastest(key) if p != claim.player
+        ]
+        if chasers:
+            detail = ", ".join(
+                f"{names.get(p, p)} {records.format_program_time(ut)}"
+                for p, ut in chasers
+            )
+            print(f"  {'':34s} {_warn('also: ' + detail)}")
+
+    print()
+    print("Standings")
+    print("-" * 72)
+    for pid, firsts, points in hof.standings([p["id"] for p in players]):
+        print(f"  {names.get(pid, pid):12s} {firsts:3d} firsts  {points:5d} pts")
+
+    unclaimed = sum(1 for key, _, _ in records.MILESTONES if key not in hof.claims)
+    print()
+    print(f"{len(hof.claims)} claimed, {unclaimed} still up for grabs "
+          f"(ksp-club records --unclaimed)")
+    print()
+    print("Records are awarded on arrival and never reassigned. The time shown")
+    print("is how far into that agency's own programme the feat happened, so a")
+    print("slower agency cannot take a plaque back by grinding.")
+    return 0
+
+
 def main() -> None:
     parser = _make_parser()
     args   = parser.parse_args()
@@ -838,6 +957,7 @@ def main() -> None:
         "subspaces":  cmd_subspaces,
         "sites":      cmd_sites,
         "rendezvous": cmd_rendezvous,
+        "records":    cmd_records,
     }
 
     handler = commands.get(args.command)

@@ -42,10 +42,15 @@ def generate(
     old_universal: Node | None,
     new_universal: Node,
     players: list[dict],
+    records: list[str] | None = None,
 ) -> dict:
     """
     Diff old and new universal states. Returns a news dict:
     { "week": "YYYY-MM-DD", "events": [{player, agency, text}, ...] }
+
+    `records` carries hall-of-fame announcements from this merge. They lead the
+    feed, because a first is the only thing in the club that can never happen
+    again.
     """
     player_map = {p["id"]: p for p in players}
 
@@ -58,6 +63,10 @@ def generate(
     old_vessels = _vessel_dict(old_fs)
 
     events: list[dict] = []
+
+    # --- hall of fame: a first can never happen again, so it leads ---
+    for line in (records or []):
+        events.append({"player": "", "agency": "KSP CLUB", "text": line})
 
     # --- vessel events ---
     for pid, vessel in new_vessels.items():

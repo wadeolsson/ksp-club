@@ -44,6 +44,11 @@ class Config:
     def modlist_file(self) -> Path:
         return self.saves_repo / "config" / "modlist.txt"
 
+    @property
+    def records_file(self) -> Path:
+        """The club's hall of fame. Claims are permanent, so this is its memory."""
+        return self.saves_repo / "records" / "halloffame.json"
+
     # --- file paths ---
 
     def submission_path(self, player_id: str) -> Path:
