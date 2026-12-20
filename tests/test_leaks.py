@@ -169,3 +169,83 @@ def test_players_list_is_optional():
     """With no roster, the output keys are the known players."""
     outputs = {"wade": _save(vessels=[("A", "kent")]), "kent": _save()}
     assert len(leaks.audit(outputs).leaked) == 1
+
+
+# ---------------------------------------------------------- earned contacts
+
+def _contact_vessel(name="Contact 1", owner="kent", tier=1, parts=1,
+                    part_name="KSPClub.ContactM", crew="", amount="0",
+                    agency=""):
+    v = Node("VESSEL")
+    v.set("name", name)
+    v.set("playerID", owner)
+    if agency:
+        v.set("agencyName", agency)
+    for i in range(parts):
+        p = Node("PART")
+        p.set("name", part_name)
+        if crew:
+            p.set("crew", crew)
+        r = Node("RESOURCE")
+        r.set("name", "LiquidFuel")
+        r.set("amount", amount)
+        p.children.append(r)
+        v.children.append(p)
+    stamp = Node("KSPCLUB_INTEL")
+    stamp.set("contactId", "c-0001")
+    stamp.set("tier", str(tier))
+    v.children.append(stamp)
+    return v
+
+
+def _save_with(vessel):
+    root = Node("ROOT")
+    game = Node("GAME")
+    fs = Node("FLIGHTSTATE")
+    fs.children.append(vessel)
+    game.children.append(fs)
+    root.children.append(game)
+    return root
+
+
+def test_a_properly_stripped_contact_is_permitted():
+    outputs = {"wade": _save_with(_contact_vessel())}
+    report = leaks.audit(outputs, PLAYERS)
+    assert report.clean
+    assert len(report.permitted) == 1
+
+
+def test_a_tier_one_contact_carrying_real_parts_is_a_leak():
+    outputs = {"wade": _save_with(_contact_vessel(part_name="mk1pod.v2"))}
+    report = leaks.audit(outputs, PLAYERS)
+    assert "real part" in report.leaked[0].detail
+
+
+def test_a_tier_one_contact_with_too_many_parts_is_a_leak():
+    outputs = {"wade": _save_with(_contact_vessel(parts=4))}
+    assert "4 parts" in leaks.audit(outputs, PLAYERS).leaked[0].detail
+
+
+def test_a_contact_still_carrying_crew_is_a_leak():
+    outputs = {"wade": _save_with(
+        _contact_vessel(tier=2, part_name="mk1pod.v2", crew="Jebediah Kerman"))}
+    assert "crew manifest" in leaks.audit(outputs, PLAYERS).leaked[0].detail
+
+
+def test_a_contact_still_showing_fuel_levels_is_a_leak():
+    outputs = {"wade": _save_with(
+        _contact_vessel(tier=2, part_name="mk1pod.v2", amount="180"))}
+    assert "LiquidFuel level" in leaks.audit(outputs, PLAYERS).leaked[0].detail
+
+
+def test_a_tier_one_contact_naming_the_agency_is_a_leak():
+    outputs = {"wade": _save_with(_contact_vessel(agency="Kent Industries"))}
+    assert "agency name" in leaks.audit(outputs, PLAYERS).leaked[0].detail
+
+
+def test_a_tier_three_contact_may_carry_everything():
+    """You photographed it from two kilometres. You get the whole thing."""
+    outputs = {"wade": _save_with(_contact_vessel(
+        tier=3, parts=5, part_name="mk1pod.v2",
+        crew="Jebediah Kerman", amount="180", agency="Kent Industries"))}
+    assert leaks.audit(outputs, PLAYERS).clean

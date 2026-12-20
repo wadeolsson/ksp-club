@@ -19,12 +19,15 @@ from __future__ import annotations
 
 import copy
 from merger.sfs.parser import Node
+from merger.intel import baseline
+from merger.intel import projection as intel_projection
+from merger.merge.visibility import Relations
 from merger.merge.layers import (
     extract, PlayerContribution, Transaction, DYNAMIC_SCENARIOS, TX_FUEL,
 )
 from merger.merge.vessels import collect_vessels
 from merger.merge.kerbals import (
-    merge_kerbals, roster_for, prune_ratcheted_applicants,
+    merge_kerbals, roster_for, prune_ratcheted_applicants, crew_aboard,
 )
 from merger.merge import subspace as subspace_mod
 
@@ -36,6 +39,8 @@ def build(
     sync_config: dict[str, dict] | None = None,
     launch_sites: dict[str, str] | None = None,
     debris_max_age_days: float | None = None,
+    catalogues: dict | None = None,
+    fog_of_war: bool = False,
 ) -> tuple[Node, dict[str, Node], list[str], dict[str, subspace_mod.Subspace]]:
     """
     Run the full merge pipeline.
@@ -51,6 +56,12 @@ def build(
                         rebuilt save so each player's game knows who owns which pad
         debris_max_age_days: how long debris survives before the merger sweeps
                         it up (default DEBRIS_MAX_AGE_DAYS; 0 keeps it forever)
+        catalogues:     {player_id: intel.Catalogue} — each player's contacts.
+                        Updated in place by the tracking-station sweep.
+        fog_of_war:     project rivals through the catalogue instead of handing
+                        every player the whole universe. Off keeps the old
+                        behaviour exactly, so a club can turn it on for a
+                        season and back off again.
 
     Returns:
         (universal_root, {player_id: rebuilt_save_root}, warnings, subspaces)
@@ -130,6 +141,8 @@ def build(
         dynamic_scenarios, max_launch_id,
     )
 
+    relations = Relations.from_contributions(contrib_list)
+
     # Step 7 — rebuild each player's save inside their own subspace
     rebuilt: dict[str, Node] = {}
     for player_id, contrib in contributions.items():
@@ -139,12 +152,41 @@ def build(
         projected, proj_warnings = subspace_mod.project_vessels(
             all_vessels, sub.target_ut, horizon=sub.horizon
         )
+
+        # Fog of war: what reaches the save is the player's catalogue, not the
+        # universe. Everything above this line is the truth; everything below
+        # it is one agency's partial, out-of-date copy.
+        if fog_of_war and catalogues is not None:
+            catalogue = catalogues.get(player_id)
+            if catalogue is not None:
+                # Observe first, and observe the universe *as this player's
+                # clock sees it*. Sweeping the canonical-UT list instead would
+                # hand a player behind in subspace time a contact on a craft
+                # that has not launched yet in their own timeline.
+                found = baseline.sweep(
+                    contrib, catalogue, projected, sub.target_ut,
+                )
+                if found:
+                    proj_warnings.append(
+                        f"tracking station picked up {len(found)} new contact(s)."
+                    )
+                projected, fog_warnings = intel_projection.project(
+                    player_id, projected, catalogue, relations,
+                    sub.target_ut, known_players=set(contributions),
+                )
+                proj_warnings.extend(fog_warnings)
+
         for w in proj_warnings:
             warnings.append(f"{player_id}: {w}")
 
+        # A rival's crew is only in your roster if you can see them aboard
+        # something. Without fog of war everyone shares everything, as before.
+        needed = crew_aboard(projected) if fog_of_war else None
+
         rebuilt[player_id] = _build_player_save(
             contrib, player_game, sub.target_ut,
-            projected, roster_for(player_id, contrib_list, shared_kerbals),
+            projected,
+            roster_for(player_id, contrib_list, shared_kerbals, needed),
             dynamic_scenarios, max_launch_id,
         )
         if launch_sites:
@@ -152,6 +194,10 @@ def build(
 
     # Step 8 — settle transaction funds in the rebuilt saves
     warnings.extend(_settle_transaction_funds(all_tx, rebuilt))
+
+    # Step 9 — a save that crews a vessel with a Kerbal it does not list is
+    # broken, and KSP will quietly eat the reference rather than complain.
+    warnings.extend(_check_crew_integrity(rebuilt))
 
     return universal, rebuilt, warnings, subspaces
 
@@ -230,6 +276,36 @@ def _settle_transaction_funds(
                 f"to {tx.seller}{detail}"
             )
 
+    return messages
+
+
+def _check_crew_integrity(rebuilt: dict[str, Node]) -> list[str]:
+    """
+    Warn about crew assignments that point at nobody.
+
+    This has bitten the club already: a Kerbal dropped from the roster leaves
+    the `crew` field on the part behind, KSP loads the save without a murmur,
+    and the seat is simply empty forever. It is cheap to notice and very hard
+    to spot by eye.
+    """
+    messages: list[str] = []
+    for player_id, save_root in rebuilt.items():
+        game = save_root.get_child("GAME")
+        if game is None:
+            continue
+        roster_node = game.get_child("ROSTER")
+        flightstate = game.get_child("FLIGHTSTATE")
+        if roster_node is None or flightstate is None:
+            continue
+        roster  = {k.get("name", "") for k in roster_node.get_children("KERBAL")}
+        missing = crew_aboard(flightstate.get_children("VESSEL")) - roster
+        if missing:
+            shown = ", ".join(sorted(missing)[:4])
+            more  = f" (+{len(missing) - 4} more)" if len(missing) > 4 else ""
+            messages.append(
+                f"{player_id}: {len(missing)} crew assignment(s) name a Kerbal "
+                f"missing from the roster: {shown}{more}. Those seats will load empty."
+            )
     return messages
 
 

@@ -49,6 +49,10 @@ class Config:
         """Tunables for fog of war. Absent is fine; the defaults are the spec."""
         return self.saves_repo / "config" / "intel.json"
 
+    def catalogue_file(self, player_id: str) -> Path:
+        """One player's contact catalogue. Merger-owned; the plugin never writes it."""
+        return self.saves_repo / "intel" / f"{player_id}.json"
+
     @property
     def records_file(self) -> Path:
         """The club's hall of fame. Claims are permanent, so this is its memory."""

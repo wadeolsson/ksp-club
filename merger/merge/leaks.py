@@ -21,6 +21,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from merger.intel import catalogue as cat
+from merger.intel.projection import CONTACT_PART_PREFIX
 from merger.merge.visibility import Relations, can_hear
 from merger.sfs.parser import Node
 
@@ -29,6 +31,48 @@ from merger.sfs.parser import Node
 VESSEL = "vessel"
 KERBAL = "kerbal"
 NEWS   = "news"
+
+# A node the merger wrote as a contact carries this. Its presence is a claim
+# about how much was stripped, and the audit checks the claim rather than
+# trusting it.
+INTEL_STAMP = "KSPCLUB_INTEL"
+
+
+def _contact_violations(vessel: Node, tier: int) -> list[str]:
+    """
+    Does this node actually honour the tier it claims?
+
+    This is the check worth having. A contact that was supposed to be stripped
+    and was not is a silent leak: it looks right in the catalogue, it looks
+    right in the merge log, and the player can read the crew manifest.
+    """
+    problems: list[str] = []
+    parts = vessel.get_children("PART")
+
+    if tier <= cat.TIER_DETECTED:
+        if len(parts) != 1:
+            problems.append(f"{len(parts)} parts (tier 1 allows 1)")
+        elif not parts[0].get("name", "").startswith(CONTACT_PART_PREFIX):
+            problems.append(f"real part {parts[0].get('name')!r}")
+        if vessel.get("agencyName", ""):
+            problems.append("agency name")
+
+    if tier <= cat.TIER_IDENTIFIED:
+        if any(p.get("crew", "") for p in parts):
+            problems.append("crew manifest")
+        for part in parts:
+            for resource in part.get_children("RESOURCE"):
+                try:
+                    if float(resource.get("amount", "0")) > 0:
+                        problems.append(f"{resource.get('name')} level")
+                        break
+                except ValueError:
+                    pass
+            else:
+                continue
+            break
+
+    return problems
 
 
 @dataclass
@@ -97,10 +141,36 @@ def audit(
         if flightstate is not None:
             for vessel in flightstate.get_children("VESSEL"):
                 owner = vessel.get("playerID", "")
-                if not owner or owner == recipient or owner not in known_ids:
+                name  = vessel.get("name", "(unnamed)")
+                stamp = vessel.get_child(INTEL_STAMP)
+
+                # A ghost is checked even though it names no owner: an
+                # unstripped contact is the worst kind of leak, because
+                # everything about it looks deliberate.
+                if stamp is None:
+                    if not owner or owner == recipient or owner not in known_ids:
+                        continue
+
+                if stamp is not None:
+                    # An earned contact. Permitted only if it was really
+                    # stripped to the tier it claims.
+                    try:
+                        tier = int(stamp.get("tier", "1"))
+                    except ValueError:
+                        tier = 1
+                    problems = _contact_violations(vessel, tier)
+                    if problems:
+                        report.leaked.append(Exposure(
+                            recipient, owner or "unknown", VESSEL,
+                            f"{name} (tier {tier} contact still carries "
+                            f"{', '.join(problems)})",
+                        ))
+                    else:
+                        report.permitted.append(
+                            Exposure(recipient, owner or "unknown", VESSEL, name))
                     continue
-                exposure = Exposure(recipient, owner, VESSEL,
-                                    vessel.get("name", "(unnamed)"))
+
+                exposure = Exposure(recipient, owner, VESSEL, name)
                 bucket = report.permitted if entitled(recipient, owner) else report.leaked
                 bucket.append(exposure)
 

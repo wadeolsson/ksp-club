@@ -75,12 +75,17 @@ permissions. Pick one option and record the decision in the saves repo README.
   `Process`. Check this works on Windows, macOS and Linux before committing to
   it.
 
-**Option B: honor system.**
+**Option B: honor system.** ← **chosen, Dec 2026.** The house rule is written
+up in the saves repo README.
 
 - No code changes. The README states that opening other players' folders is
   cheating.
-- Still remove `universal/` from the repo, so nobody stumbles onto the full
-  truth by accident.
+- ~~Still remove `universal/` from the repo~~ — **not done, deliberately.**
+  GitHub Actions runs the merge, and without a committed `universal/` it has
+  no previous world state between runs: the news diff and world continuity
+  both break. Removing it would also only be cosmetic, since `submissions/`
+  holds the same truth and has to stay. If this matters later the fix is
+  Option A's encrypted artifact, not deletion.
 
 ### 0.2 Per-recipient news
 
@@ -822,8 +827,8 @@ ends playable: the club can run a season on it.
 
 | Phase | Scope | Side | Done when |
 |---|---|---|---|
-| 0 | Repo secrecy decision (+ encryption if Option A), ~~per-recipient news~~, ~~debris cleanup change~~ | Merger, plugin (crypto) | A player can't learn a rival's vessel from the repo or the news |
-| 1 | Catalogue, tiers, projection with placeholder part, tracking station baseline | Merger + `KSPClub.Contact` part cfg | Rivals appear as stale "Contact N" ghosts; Friendly agencies see each other fully |
+| 0 | ~~Repo secrecy decision~~ (Option B), ~~per-recipient news~~, ~~debris cleanup change~~ **Done** | Merger, plugin (crypto) | A player can't learn a rival's vessel from the repo or the news |
+| 1 | ~~Catalogue, tiers, projection with placeholder part, tracking station baseline~~ **Built** | Merger + `KSPClub.Contact` part cfg | Rivals appear as stale "Contact N" ghosts; Friendly agencies see each other fully |
 | 2 | Patched-conic propagation, manoeuvre and identity detection | Merger | "Contact lost: burned between X and Y" appears in news, with no false alarms over a test season |
 | 3 | `sensors.json` generation, detection rules, RCS, passive coverage sampling | Merger + tools | Fixture tests prove each rule; merge time stays under 2 minutes for 6 players |
 | 4 | `ModuleClubSensor`, EMCON patch, `IntelLogger`, `RcsCalculator`, wave 1 part cfgs | Plugin | Wave 1 parts fly; logs and RCS appear in submitted saves |
@@ -896,3 +901,47 @@ a spy sat unprompted, and whether merges stay fast.
       Neutral only?
 - [ ] Which Unity 2019.4 patch version exactly matches KSP 1.12.5? Check
       `KSP_Data` before building the first bundle.
+
+
+---
+
+## Addenda from building Phase 1
+
+Four rules were not in the original plan and had to be added. Each one is here
+because leaving it out produced a wrong save, not because it seemed tidy.
+
+1. **A contact observed after a player's subspace UT is not shown.** Subspace
+   time and observation age are two separate staleness clocks and they stack.
+   Without this, a player behind in subspace time is handed a contact observed
+   in their own future.
+
+2. **The sweep runs in the observer's subspace, not the canonical one.** The
+   first implementation swept the canonical-UT universe and gave Wade 67
+   contacts on craft that had not launched yet in his timeline. Sweeping each
+   player's own projected list dropped that to the handful that genuinely
+   exist for them.
+
+3. **The roster is scoped to crew you can see.** Vessels were filtered but the
+   Kerbal roster was not, so every player still received every rival's crew
+   list — programme size and who is flying this week, free. The roster now
+   carries your own Kerbals plus whoever is aboard something you can see in
+   full.
+
+4. **`extract` skips vessels carrying `KSPCLUB_INTEL`.** Ghosts are written
+   into a player's save, so they come back in next week's submission looking
+   like ordinary vessels. Claiming one would hand the observer a free copy of
+   the craft they were only watching.
+
+Two bugs found along the way that are not about intel at all:
+
+- **Dangling crew.** Every output save in the live repo crews two of Wade's
+  vessels with Jebediah and Valentina, who are in nobody's roster — including
+  in the submissions, so the damage predates the merger's current code. KSP
+  loads such a save without complaint and the seats are simply empty forever.
+  The merge now warns (`_check_crew_integrity`). Moot after the world restart.
+
+- **Unwrapped mean anomaly.** 164 of 174 orbits in the universal state carry
+  `MNA` well outside -pi..pi (max 1252.7), which the subspace propagation
+  produces and KSP appears to tolerate. Worth normalising before Phase 2,
+  since manoeuvre detection compares mean anomaly at epoch and a wrapped
+  comparison against an unwrapped value would false-alarm on everything.

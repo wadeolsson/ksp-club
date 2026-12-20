@@ -155,6 +155,13 @@ def extract(root: Node, player_id: str, claim_untagged: bool = True) -> PlayerCo
         if vessel.get("sit", "") == "PRELAUNCH":
             continue
 
+        # Skip intel ghosts. The merger wrote these into the player's save as
+        # their view of somebody else's hardware; they come back in the next
+        # submission looking like ordinary vessels, and claiming one would
+        # hand the observer a free copy of what they were only watching.
+        if vessel.get_child("KSPCLUB_INTEL") is not None:
+            continue
+
         # Vessel transfer: player has gifted this vessel to someone else.
         # Change ownership now so it lands in the target's save after this merge.
         transfer_target = vessel.get("transferTarget", "")

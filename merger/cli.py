@@ -164,6 +164,13 @@ def _make_parser() -> argparse.ArgumentParser:
         help="show the milestones still up for grabs",
     )
 
+    # intel
+    p_intel = sub.add_parser(
+        "intel", help="what a player knows about everybody else",
+    )
+    _add_repo(p_intel)
+    p_intel.add_argument("player", nargs="?", help="player id (default: all)")
+
     # leaks
     p_leak = sub.add_parser(
         "leaks",
@@ -372,6 +379,13 @@ def cmd_merge(args: argparse.Namespace) -> int:
     # 3. Load mod list and fog-of-war tunables
     allowed_parts = load_modlist(str(config.modlist_file))
     intel_cfg     = config.load_intel()
+    fog_of_war    = bool(intel_cfg.get("fogOfWar", False))
+
+    from merger.intel.catalogue import Catalogue
+    catalogues = {
+        p["id"]: Catalogue.load(config.catalogue_file(p["id"]), p["id"])
+        for p in players
+    }
 
     # 4. Run merge
     print(f"\nMerging {len(submissions)} submission(s)...")
@@ -383,6 +397,8 @@ def cmd_merge(args: argparse.Namespace) -> int:
             sync_config={p["id"]: p for p in players},
             launch_sites=launchsites.home_sites(players),
             debris_max_age_days=intel_cfg.get("debrisMaxAgeDays"),
+            catalogues=catalogues,
+            fog_of_war=fog_of_war,
         )
     except Exception as exc:
         print(_err(f"Merge failed: {exc}"))
@@ -446,13 +462,30 @@ def cmd_merge(args: argparse.Namespace) -> int:
 
         news      = gen_news(old_universal, universal, players, records=new_records)
         relations = visibility.Relations.from_contributions(contributions.values())
-        feeds     = visibility.split_news(news, contributions.keys(), relations)
+
+        # Holding a contact on a vessel entitles you to the news about it:
+        # withholding what the player can already see in their own save would
+        # only make the feed look broken.
+        knowledge = {
+            pid: {c.target_pid for c in cat_.visible_at(subspaces[pid].target_ut)}
+            for pid, cat_ in catalogues.items()
+        } if fog_of_war else None
+
+        feeds     = visibility.split_news(news, contributions.keys(), relations,
+                                          knowledge)
         public    = visibility.public_news(news)
 
         for pid, feed in feeds.items():
             feed_path = config.output_dir / pid / "news.json"
             write_news(feed, str(feed_path))
             print(f"  → output/{pid}/news.json  ({len(feed['events'])} event(s))")
+
+        if fog_of_war:
+            for pid, catalogue in catalogues.items():
+                catalogue.write(config.catalogue_file(pid))
+            total = sum(len(c.contacts) for c in catalogues.values())
+            print(f"  → intel/*.json  ({total} contact(s) across "
+                  f"{len(catalogues)} catalogue(s))")
 
         news_path = str(config.saves_repo / "news" / "latest.json")
         write_news(public, news_path)
@@ -978,6 +1011,52 @@ def cmd_records(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_intel(args: argparse.Namespace) -> int:
+    """Print each player's contact catalogue, newest observation first."""
+    from merger.intel.catalogue import Catalogue, TIER_NAMES
+
+    config = _load_config(args)
+    config.validate()
+    players = config.load_players()
+    names   = {p["id"]: p.get("agencyName", p["id"]) for p in players}
+
+    wanted = [p for p in players if not args.player or p["id"] == args.player]
+    if not wanted:
+        print(_err(f"Unknown player '{args.player}'."))
+        return 1
+
+    now = _previous_universal_ut(config)
+
+    for player in wanted:
+        pid       = player["id"]
+        catalogue = Catalogue.load(config.catalogue_file(pid), pid)
+        print()
+        print(_hi(f"{names.get(pid, pid)} — {len(catalogue.contacts)} contact(s)"))
+
+        if not catalogue.contacts:
+            print("  Nothing detected. Upgrade the tracking station, or launch "
+                  "something that can look.")
+            continue
+
+        ordered = sorted(catalogue.contacts.values(),
+                         key=lambda c: -c.observed_ut)
+        for contact in ordered:
+            owner = (names.get(contact.owner, contact.owner)
+                     if contact.knows_owner() else "unknown")
+            age   = _fmt_age(contact.age(now)) if now else "—"
+            print(f"  {contact.display_name():22s} "
+                  f"{TIER_NAMES[contact.tier]:11s} "
+                  f"{contact.size_class:2s}  "
+                  f"owner {owner:18s} seen {age} ago")
+
+    print()
+    print("A contact is not hidden, it is old. KSP flies the last known orbit")
+    print("forward, so a target that coasted is exactly where you think it is")
+    print("and one that burned is not.")
+    print()
+    return 0
+
+
 def cmd_leaks(args: argparse.Namespace) -> int:
     """
     Read the distributed output back and report what it discloses.
@@ -1074,6 +1153,7 @@ def main() -> None:
         "rendezvous": cmd_rendezvous,
         "records":    cmd_records,
         "leaks":      cmd_leaks,
+        "intel":      cmd_intel,
     }
 
     handler = commands.get(args.command)

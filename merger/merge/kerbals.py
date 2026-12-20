@@ -109,6 +109,7 @@ def roster_for(
     player_id: str,
     contributions: list[PlayerContribution],
     shared: list[Node],
+    needed_names: set[str] | None = None,
 ) -> list[Node]:
     """
     Assemble one player's roster: everything they own, plus the shared crew of
@@ -116,6 +117,12 @@ def roster_for(
 
     Mirrors how vessels are handled — your own in full, other people's only so
     far as you need to see them.
+
+    Under fog of war, pass `needed_names`: the rival crew that must be present
+    because they are aboard a vessel this player can actually see in full. The
+    rest are dropped, because a roster listing every Kerbal in the club tells
+    you how big each programme is and who is flying this week — which is
+    exactly the sort of thing a telescope is supposed to charge you for.
     """
     own = next((c for c in contributions if c.player_id == player_id), None)
     result: list[Node] = []
@@ -130,11 +137,31 @@ def roster_for(
 
     for kerbal in shared:
         name = kerbal.get("name", "")
-        if name and name not in seen:
-            seen.add(name)
-            result.append(kerbal)
+        if not name or name in seen:
+            continue
+        if needed_names is not None and name not in needed_names:
+            continue
+        seen.add(name)
+        result.append(kerbal)
 
     return result
+
+
+def crew_aboard(vessels: list[Node]) -> set[str]:
+    """
+    Every Kerbal named by a crew assignment in these vessel nodes.
+
+    A save that references a Kerbal it does not list is a broken save, so this
+    is what the roster must contain at minimum.
+    """
+    names: set[str] = set()
+    for vessel in vessels:
+        for part in vessel.get_children("PART"):
+            for name in part.get_all("crew"):
+                name = name.strip()
+                if name:
+                    names.add(name)
+    return names
 
 
 def prune_ratcheted_applicants(

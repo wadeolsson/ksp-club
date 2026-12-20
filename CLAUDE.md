@@ -204,6 +204,7 @@ ksp-club-saves/
     players.json    ← {id, displayName, agencyName}
     modlist.txt     ← allowed part names (empty = disabled)
     intel.json      ← fog-of-war tunables (optional; defaults are the spec)
+  intel/<id>.json   ← that player's contact catalogue (merger-owned)
   .github/workflows/merge.yml       ← auto-merge on all-submitted push or Sunday 23:00 UTC
 ```
 
@@ -219,6 +220,7 @@ ksp-club validate    # check saves
 ksp-club subspaces   # where everyone's clock is
 ksp-club sites       # who owns which launch pad
 ksp-club merge       # pull → merge → push output
+ksp-club intel       # what each player knows about everybody else
 ksp-club leaks       # what each output gives away about everybody else
 ```
 
@@ -264,6 +266,52 @@ meant for CI once Phase 1 lands.
 
 See `docs/intel-update-plan.md` for the whole build plan and
 `docs/intel-and-sensors.md` for why it is shaped that way.
+
+## Fog of war (Phase 1)
+
+Off by default. Turn it on with `{"fogOfWar": true}` in
+`ksp-club-saves/config/intel.json`; turning it off restores the old behaviour
+exactly, so a club can try a season and change its mind.
+
+Each player has a **catalogue** (`intel/<id>.json`, merger-owned) of
+**contacts**: one rival vessel as that player understands it. Two numbers do
+the work — `tier` (how much is known) and `observedUT` (when it was known).
+
+| Tier | Written into the save |
+|---|---|
+| 1 Detected | A `KSPClub.Contact{S,M,L,XL}` placeholder: orbit and size, named "Contact N". No owner, no agency, no parts. |
+| 2 Identified | The real craft and name, crew stripped and every resource zeroed. |
+| 3 Inspected | The truth. |
+| none | Absent from the save entirely. |
+
+The orbit written is the one from `observedUT`, not the current one. That
+single field is the whole mechanic: KSP flies the stale elements forward on
+its own, so a target that coasted is exactly where you think it is and one
+that burned is not. No propagation code was needed.
+
+Supporting rules, each of which exists because leaving it out broke something:
+
+- Contacts observed *after* a player's subspace UT are not shown. Otherwise
+  subspace time and observation age stack, and a player sees a contact
+  observed in their own future.
+- The tracking-station sweep runs against each player's own projected vessel
+  list, not the canonical-UT universe, for the same reason.
+- A rival's crew is only in your roster if you can see them aboard something
+  (`crew_aboard`). A roster listing every Kerbal in the club says how big each
+  programme is and who is flying this week.
+- `extract` skips any vessel carrying `KSPCLUB_INTEL`. Ghosts come back in
+  next week's submission looking like ordinary craft, and claiming one would
+  hand the observer a free copy of what they were watching.
+
+The free floor is the KSC tracking station (`merger/intel/baseline.py`):
+level 1 sees low Kerbin orbit, level 2 all of it, level 3 adds the Mun and
+Minmus and identifies what is close. It cannot see the ground — a ground radar
+is horizon limited, which is exactly why a rival's surface base stays secret
+until somebody flies a camera over it.
+
+`ksp-club intel [player]` prints the catalogues. `ksp-club leaks` is the
+tripwire: with fog on it reports **no leaks** on the current saves, with it off
+it reports 58.
 
 ## Plugin Config (`player.cfg`)
 
