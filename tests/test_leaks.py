@@ -353,3 +353,48 @@ def test_short_tokens_are_not_hunted():
     secrets = {"kent": {"Bob"}}
     outputs = {"wade": _save_with_scenario("ContractSystem", ("x", "Bobcat"))}
     assert leaks.audit(outputs, PLAYERS, secrets=secrets).clean
+
+
+def test_a_renamed_kerbal_is_not_reported_as_its_rivals():
+    """
+    When two players both have a "Kent Kerman", the merger renames one to
+    "Kent Kerman (ed)". A raw substring search then finds Kent's secret
+    inside Ed's own Kerbal and reports a leak that is not there — and only
+    from the second merge on, because the renamed form reaches the audit
+    after one round trip.
+    """
+    ed = Node("ROOT")
+    game = Node("GAME")
+    ed.children.append(game)
+    scenario = Node("SCENARIO")
+    scenario.values.append(("name", "KSPClubScenario"))
+    owned = Node("OWNED_KERBALS")
+    owned.values.append(("name", "Kent Kerman (ed)"))
+    scenario.children.append(owned)
+    game.children.append(scenario)
+
+    secrets = {"kent": {"Kent Kerman"}, "ed": {"Kent Kerman (ed)"}}
+    report = leaks.audit({"ed": ed}, secrets=secrets)
+    assert report.clean, [str(e) for e in report.leaked]
+
+
+def test_masking_does_not_hide_a_real_mention():
+    """
+    The narrow fix has to stay narrow: owning a longer name that contains a
+    rival's must not buy silence about the rival's own.
+    """
+    ed = Node("ROOT")
+    game = Node("GAME")
+    ed.children.append(game)
+    scenario = Node("SCENARIO")
+    scenario.values.append(("name", "KSPClubScenario"))
+    note = Node("OWNED_KERBALS")
+    note.values.append(("name", "Hermes II"))          # Ed's own
+    note.values.append(("name", "Hermes"))             # Kent's, leaked
+    scenario.children.append(note)
+    game.children.append(scenario)
+
+    secrets = {"kent": {"Hermes"}, "ed": {"Hermes II"}}
+    report = leaks.audit({"ed": ed}, secrets=secrets)
+    assert not report.clean
+    assert any("Hermes" in e.detail for e in report.leaked)

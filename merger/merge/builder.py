@@ -42,6 +42,7 @@ def build(
     debris_max_age_days: float | None = None,
     catalogues: dict | None = None,
     fog_of_war: bool = False,
+    min_delta_v: float = manoeuvre.MIN_REPORTED_DV,
     prior_owners: dict[str, str] | None = None,
     previous_universal: Node | None = None,
     events_out: dict | None = None,
@@ -65,6 +66,7 @@ def build(
         prior_owners:   {persistentId: player_id} from the previous universal
                         state — the ownership ledger a submission is checked
                         against, so a doctored save cannot claim a rival craft
+        min_delta_v:    smallest burn, in m/s, worth telling an observer about
         fog_of_war:     project rivals through the catalogue instead of handing
                         every player the whole universe. Off keeps the old
                         behaviour exactly, so a club can turn it on for a
@@ -193,6 +195,7 @@ def build(
                         continue
                     event = manoeuvre.check_contact(
                         contact, obs.orbit, obs.body, obs.ut,
+                        min_delta_v=min_delta_v,
                     )
                     if event is not None:
                         events.append(event)

@@ -25,6 +25,7 @@ from merger.merge.layers import extract
 from merger.merge import layers as layers_mod
 from merger.merge import launchsites
 from merger.merge import records
+from merger.intel import manoeuvre
 import merger.config as cfg
 import merger.storage.git as git
 
@@ -398,6 +399,8 @@ def cmd_merge(args: argparse.Namespace) -> int:
     allowed_parts = load_modlist(str(config.modlist_file))
     intel_cfg     = config.load_intel()
     fog_of_war    = bool(intel_cfg.get("fogOfWar", False))
+    min_delta_v   = float(intel_cfg.get("minReportedDvMs",
+                                        manoeuvre.MIN_REPORTED_DV))
 
     from merger.intel.catalogue import Catalogue
     catalogues = {
@@ -426,6 +429,7 @@ def cmd_merge(args: argparse.Namespace) -> int:
             prior_owners=layers_mod.previous_owners(old_universal),
             catalogues=catalogues,
             fog_of_war=fog_of_war,
+            min_delta_v=min_delta_v,
             previous_universal=old_universal,
             events_out=intel_events,
         )
@@ -1066,8 +1070,14 @@ def _intel_line(event, catalogue) -> str:
     span = _fmt_span(end - start)
 
     if event.kind == "burned":
-        return (f"TRACK LOST: {label} is not where it should be — "
-                f"{event.detail}. It manoeuvred some time in the last {span}.")
+        # Deliberately bare. Which elements moved and how big the burn was
+        # are real intelligence products and they live in the catalogue,
+        # where the player can go and read them. A news feed that recites
+        # "changed SMA, ECC, LPE, MNA; at least 29.9 m/s" hands every
+        # observer a free flight analysis they did not earn, and buries the
+        # one thing that is actually news.
+        return (f"TRACK LOST: {label} is not where it should be. "
+                f"It manoeuvred some time in the last {span}.")
     if event.kind == "decaying":
         return f"{label}'s orbit is decaying; its periapsis is in the atmosphere."
     if event.kind == "docked":

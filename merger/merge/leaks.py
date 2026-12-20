@@ -103,6 +103,27 @@ def _plaque_text(vessel: Node) -> list[str]:
     return out
 
 
+def _mask(text: str, own: set[str]) -> str:
+    """
+    Blank out the names the recipient is entitled to, before hunting.
+
+    The merger renames a Kerbal that collides with a rival's: Ed's own
+    "Kent Kerman" becomes "Kent Kerman (ed)". Search that for Kent's secrets
+    as raw substrings and it matches — Ed's own Kerbal reported as Kent's,
+    every week from the second merge onwards, because the renamed form only
+    reaches the audit after one round trip through a submission.
+
+    Dropping the token from the forbidden set would be the wrong fix: Kent
+    could still own a "Hermes" while Ed owns a "Hermes II", and a genuine
+    mention of Kent's would then go unseen. Masking is narrower. It removes
+    the occurrences that are explained and leaves every other one standing.
+    """
+    for token in sorted(own, key=len, reverse=True):
+        if token:
+            text = text.replace(token, "\x00")
+    return text
+
+
 def _hits(text: str, forbidden: set[str]) -> set[str]:
     return {token for token in forbidden if token in text}
 
@@ -308,8 +329,8 @@ def audit(
                 if owner == recipient or relations.mutually_friendly(recipient, owner):
                     continue
                 forbidden |= tokens
-            forbidden -= secrets.get(recipient, set())
-            forbidden -= _earned_names(game)
+            own = secrets.get(recipient, set()) | _earned_names(game)
+            forbidden -= own
             # Enforced here as well as in secrets_of: a short token matches
             # half the save, and a noisy audit is one nobody reads.
             forbidden = {tok for tok in forbidden if len(tok) >= MIN_TOKEN_LENGTH}
@@ -321,7 +342,8 @@ def audit(
                 for vessel in flightstate.get_children("VESSEL"):
                     if vessel.get("type", "") != "Flag":
                         continue
-                    for found in sorted(_hits(_text_of(vessel), forbidden)):
+                    text = _mask(_text_of(vessel), own)
+                    for found in sorted(_hits(text, forbidden)):
                         report.leaked.append(Exposure(
                             recipient, _owner_of(found, secrets), FLAG,
                             f"{vessel.get('name', '(unnamed)')} names {found!r}",
@@ -331,7 +353,8 @@ def audit(
                 name = scenario.get("name", "")
                 if name not in SCANNED_SCENARIOS:
                     continue
-                for found in sorted(_hits(_text_of(scenario), forbidden)):
+                text = _mask(_text_of(scenario), own)
+                for found in sorted(_hits(text, forbidden)):
                     report.leaked.append(Exposure(
                         recipient, _owner_of(found, secrets), SCENARIO,
                         f"{name} names {found!r}",

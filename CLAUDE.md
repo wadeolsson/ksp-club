@@ -311,9 +311,17 @@ until somebody flies a camera over it.
 
 `ksp-club intel [player]` prints the catalogues. `ksp-club leaks` is the
 tripwire: with fog on it reports **no leaks** on the current saves, with it off
-it reports 58. It checks vessel nodes, the Kerbal roster, flag plaques,
+it reports 59. It checks vessel nodes, the Kerbal roster, flag plaques,
 `KSPClubScenario`, `ContractSystem` and the news feeds; for an earned contact
 it verifies the node really honours the tier it claims.
+
+Names the recipient is entitled to are masked out of the text before the
+hunt. Without that, Ed's own Kerbal — renamed "Kent Kerman (ed)" to break a
+collision with Kent's — matches Kent's secret as a substring and reports a
+leak that is not there. It only shows from the *second* merge, because the
+renamed form reaches the audit after one round trip through a submission.
+Masking rather than dropping the token keeps the tripwire: Kent can own a
+"Hermes" while Ed owns a "Hermes II", and a real mention still lands.
 
 Two further defences, both independent of `fogOfWar`:
 
@@ -382,11 +390,60 @@ Identity events are `docked`, `split` and `lost`; landed, recovered and
 destroyed all report as a plain `lost`, so the observer never learns which.
 A split mints a new tier 1 contact.
 
-Sensitivity is a function of the gap, not a constant, because mean anomaly
-integrates period error: 800 km / e=0.01 detects 0.14 m/s over a day and
-0.0079 m/s over a month. The tolerance table in the plan describes the floor
-at short gaps. **The tolerances are provisional** until real save pairs
-replace the synthetic fixtures.
+### The tolerance table is a noise floor, not the sensitivity
+
+Element tolerances say the numbers moved further than arithmetic explains.
+They cannot say a human caused it: a Kerbal stepping outside, a fairing
+coming off and a vessel settling into physics range all move the numbers too.
+So anything past the floor is *priced* by `merger/intel/deltav.py`, and only a
+burn worth at least `minReportedDvMs` (`config/intel.json`, default 0.5 m/s)
+is reported. Measured end to end, the smallest burn that produces a news item
+is exactly 0.5 m/s at every gap from an hour to a month, and the recorded Δv
+matches the burn applied to four decimals.
+
+The floor still earns its place: it keeps a 33 ms fit off the thousands of
+contacts that coasted, which cost 0.02 ms each.
+
+`deltav.estimate` works on orbit *shape* — the angular momentum vector
+`h = r × v` and the eccentricity vector `e = (v × h)/mu − r̂`. Both are
+constants of a two-body orbit, so they need no epoch, no anomaly and no angle
+unwrapping, and they behave perfectly at zero eccentricity, zero inclination
+and inclination π. For an impulse `d` at position `r`:
+
+    dh = r × d                                       (exact, linear)
+    de = [ v × (r × d) + d × h + d × (r × d) ] / mu  (one quadratic term)
+
+so each candidate burn point is a 6×3 least-squares fit and Gauss-Newton
+absorbs the quadratic term. The burn point is unknown, so it is scanned; at
+the true one the residual falls to zero. Two orbits generally meet twice and
+both explain the observation, so the search takes every local minimum of the
+residual and reports the *cheapest* of the ones that fit.
+
+Scanning uses 4 Gauss-Newton passes and refinement uses 32. That split is
+deliberate: ranking burn points converges fast, but a 1000 m/s burn needs ~30
+passes to converge, and paying for those 360 times over made it 1.1% wrong
+*and* slow.
+
+**Known limit**, and it is correct rather than missing: a phasing manoeuvre
+that perfectly restores the original orbit is invisible, because the minimum
+Δv explaining a pure phase offset really is ~0 — an arbitrarily small period
+change, left running for a week, produces any offset you like.
+
+A reference-body change is the one finding reported with no Δv. Being
+somewhere the propagated path does not reach is unambiguous by itself.
+
+### News versus catalogue
+
+The feed says only *"TRACK LOST: Contact 7 is not where it should be. It
+manoeuvred some time in the last 7.0d."* Which elements moved and how big the
+burn was go to the catalogue history. A feed that recites "changed SMA, ECC,
+LPE, MNA; at least 29.95 m/s" hands every observer a free flight analysis they
+did not earn and buries the one thing that is news.
+
+**The tolerances and the Δv floor are provisional** until recorded save pairs
+replace the synthetic fixtures — in particular a physics load-in with no burn,
+an EVA and re-board, a small-part decouple and a 0.1 m/s RCS nudge, which are
+the four things the floor has to sit above.
 
 ## Plugin Config (`player.cfg`)
 

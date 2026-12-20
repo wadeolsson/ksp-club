@@ -214,28 +214,64 @@ For each contact with a new observation at `UT_new`:
    patched conics, including SOI transitions.
 2. Compare predicted and observed **elements**, not positions: a small anomaly
    error swings position by kilometres and would false-alarm constantly.
-3. Flag a manoeuvre if any tolerance below is exceeded.
-4. Emit `contact_burned { contactId, window: [UT_old, UT_new], deltaSummary }`
-   to that player's news and catalogue history.
-5. If the merger has the owner's burn log (see
+3. If any tolerance below is exceeded, the numbers moved further than
+   arithmetic explains. That is a **trigger**, not a finding.
+4. Price it: estimate the smallest single impulse that turns the predicted
+   orbit into the observed one (`merger/intel/deltav.py`). Report a manoeuvre
+   only when that estimate reaches `minReportedDvMs`.
+5. Emit `contact_burned { contactId, window: [UT_old, UT_new] }` to that
+   player's news, and the element list and Δv estimate to the catalogue
+   history. The news says only that it moved; the detail is a product the
+   player goes and reads.
+6. If the merger has the owner's burn log (see
    [Observation logging](#observation-logging-and-verification)) and the
    observer had IR coverage at a logged burn, narrow the window to that burn's
    UT.
 
-### Tolerances (starting values, tune in play)
+### Tolerances: a noise floor, not the sensitivity
+
+The table below is **not** what a player can detect. It is the floor beneath
+which the merger does not bother asking the question — a cheap test that keeps
+the Δv fit off the thousands of contacts that simply coasted. Its sensitivity
+is a function of the observation gap, not a constant, because mean anomaly
+integrates period error: at 800 km it bottoms out near 0.04 m/s an hour later
+and 0.002 m/s a month later.
+
+**The reported sensitivity is `minReportedDvMs`** (`config/intel.json`,
+default 0.5 m/s). Measured end to end, the smallest burn that produces a news
+item is exactly that figure at every gap from one hour to one month, and the
+Δv the catalogue records matches the burn applied to four decimal places.
 
 | Element | Threshold |
 |---|---|
 | SMA | relative change > 0.2% |
 | ECC | absolute change > 0.002 |
 | INC | > 0.05° |
-| LAN | > 0.1° (ignore when INC < 0.5°) |
-| AOP | > 0.2° (ignore when ECC < 0.005) |
+| LAN | > 0.1° |
+| AOP | > 0.2° |
 | Mean anomaly at epoch | > 1° after propagation |
 | Reference body | any change not explained by the propagated SOI path |
 
-LAN and AOP are ill-defined for near-equatorial and near-circular orbits, so
-they are skipped there.
+LAN and AOP are ill-defined for near-equatorial and near-circular orbits. The
+plan originally said to skip them there; **do not** — skipping throws away the
+only signal those orbits have. Compare the well-defined sums instead:
+
+| Orbit | Compared |
+|---|---|
+| inclined + elliptical | LAN, AOP, MNA |
+| inclined, circular | LAN, and ARGLAT = AOP + MNA |
+| equatorial, elliptical | LPE = LAN + AOP, and MNA |
+| equatorial + circular | LONGITUDE = LAN + AOP + MNA |
+
+A reference-body change is the one finding reported without a Δv estimate.
+Being somewhere the propagated path does not reach is unambiguous on its own.
+
+**Known limit.** The Δv estimate compares orbit *shape* — the angular momentum
+and eccentricity vectors, which are free of epoch and of every degenerate-angle
+problem. It is therefore blind to a phasing manoeuvre that perfectly restores
+the original orbit. That is not an oversight: the minimum Δv explaining a pure
+phase offset really is ~0, because an arbitrarily small period change left
+running for a week produces any offset you like.
 
 ### Identity events
 
@@ -253,7 +289,10 @@ These are reported separately from burns, because they are different intel:
 ### False positives to handle
 
 - **Coming off rails:** small physics perturbations when a vessel loads.
-  Covered by the tolerances.
+  Covered by `minReportedDvMs`, not by the tolerances — a load-in nudge trips
+  the element floor easily and then prices out at centimetres per second.
+- **Kerbals and small parts leaving:** an EVA, a re-board, a decoupler. Same
+  mechanism: real, tiny, and priced below the floor.
 - **Atmospheric drag** on low orbits around Kerbin, Eve, Duna, Laythe:
   periapsis inside the atmosphere decays without a burn. Skip SMA/ECC checks
   when periapsis is below the atmosphere top, and report "orbit decaying"
@@ -810,7 +849,8 @@ tools/
 ### Saves repo additions (`ksp-club-saves`)
 
 ```
-config/intel.json          # tunables: tolerances, baseRate, slots, debris seasons
+config/intel.json          # tunables: fogOfWar, minReportedDvMs, baseRate,
+                           #           slots, debris seasons
 config/merger.pub          # Option A only
 intel/<id>.json(.age)      # catalogue per player (merger-owned)
 output/<id>/news.json(.age)
@@ -894,11 +934,31 @@ merger, one in Unity.
 - **Fixtures:** hand-built `.sfs` snippets for a coasting station, a tug that
   burns mid-week, a vessel crossing into Mun SOI, a docking, a split, a
   decaying low orbit, a landed base.
+- **Recorded save pairs (two UTs each), to replace the synthetic fixtures.**
+  Until these exist every tolerance and the Δv floor are provisional.
+
+  | Pair | Must report | Sets |
+  |---|---|---|
+  | pure coast | nothing | the false-positive rate |
+  | ~1 m/s burn | a manoeuvre | that the floor is not too high |
+  | Mun SOI crossing | nothing | the patched-conic path |
+  | low orbit with drag | decaying, not burned | the atmosphere rule |
+  | dock | docked | identity tracking |
+  | undock | split | identity tracking |
+  | physics load-in, no burn | nothing | `minReportedDvMs` |
+  | Kerbal EVA and re-board | nothing | `minReportedDvMs` |
+  | small-part decouple | nothing | `minReportedDvMs` |
+  | 0.1 m/s RCS nudge | nothing | `minReportedDvMs` |
+
+  The last four set the floor: it goes just above the largest Δv any of them
+  produces. The 1 m/s pair is the ceiling it must stay under. If those two
+  bracket each other the floor is impossible and the honest answer is to
+  report the nudges and say what they are.
 - **Propagation:** compare `propagate.py` against positions recorded from real
   KSP saves taken at two UTs with no burn. Error budget: under 1 km after 30
   days for a Mun orbit.
 - **Manoeuvre detection:** zero flags across a recorded coast-only season; a
-  flag for every recorded burn above 1 m/s Δv.
+  flag for every recorded burn above `minReportedDvMs`, and none below it.
 - **Projection:** for each tier, assert exactly which fields survive in the
   output vessel node. A tier 1 output must contain no crew, resources, name or
   real parts.
@@ -935,6 +995,10 @@ a spy sat unprompted, and whether merges stay fast.
 - [ ] Encryption (Option A) or honor system (Option B)?
 - [ ] Should Friendly agencies share catalogues automatically, or only by an
       explicit treaty action?
+- [ ] `minReportedDvMs`: set from recorded save pairs for a physics load-in
+      with no burn, a Kerbal EVA and re-board, a small-part decouple, and a
+      0.1 m/s RCS nudge. The floor must sit above all four. Until those exist
+      the 0.5 m/s default is provisional.
 - [ ] Starting values for the manoeuvre tolerances: confirm against real saves
       before Phase 2 ships.
 - [ ] Is 10 minutes of game time a fine enough step for passive coverage, or do

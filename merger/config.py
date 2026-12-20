@@ -104,6 +104,10 @@ class Config:
         """
         Read config/intel.json, or return {} if the club has not written one.
 
+        Recognised keys:
+          fogOfWar        bool, default False — the whole feature switch
+          minReportedDvMs float, default 0.5  — smallest burn worth reporting
+
         A malformed file is louder than a missing one on purpose: a typo that
         silently reverted a tuned tolerance would be very hard to notice.
         """

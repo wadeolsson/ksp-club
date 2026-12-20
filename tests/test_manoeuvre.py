@@ -329,22 +329,39 @@ def test_no_false_positives_across_a_season_of_coasting():
 
 
 @pytest.mark.parametrize("dv", [0.05, 0.1, 1.0, 10.0])
-def test_a_week_old_contact_notices_even_a_tiny_burn(dv):
+def test_the_noise_floor_sees_a_tiny_burn_a_week_later(dv):
     """
-    The plan asked for 1 m/s. Over a week we do much better than that,
-    because mean anomaly integrates: a burn changes the period, and a
-    changed period compounds into a phase error every single orbit.
+    With the delta-v gate opened, the element floor alone is very sensitive.
+    Mean anomaly integrates: a burn changes the period, and a changed period
+    compounds into a phase error every single orbit.
 
-    This is the tolerance table's real shape and it is worth being explicit
-    about — sensitivity is a function of how long it has been since you
-    looked, not a constant. See `test_detection_floor_by_gap`.
+    This is what the tolerance table actually describes — a noise floor whose
+    sensitivity is a function of how long it has been since you looked, not a
+    constant. What gets *reported* is `minReportedDvMs`, which is why this
+    test has to ask for the floor by name.
     """
     el = _elements(sma=800_000.0, ecc=0.01)
     contact = _contact(el)
     burned = _prograde_burn(propagate(el, DAY, SYS).elements, KERBIN.mu, DAY, dv)
     seen = propagate(burned, 7 * DAY, SYS).elements
     assert man.check_contact(contact, _as_orbit(seen), "Kerbin",
-                             7 * DAY, SYS) is not None
+                             7 * DAY, SYS, min_delta_v=0.0) is not None
+
+
+@pytest.mark.parametrize("dv", [0.05, 0.1])
+def test_but_a_burn_under_the_reported_floor_is_not_news(dv):
+    """
+    The floor noticing is not the same as the player being told. A nudge of
+    a few centimetres per second is exactly what a decoupler or a Kerbal
+    pushing off produces, and reporting it would train everyone to ignore
+    the feed.
+    """
+    el = _elements(sma=800_000.0, ecc=0.01)
+    contact = _contact(el)
+    burned = _prograde_burn(propagate(el, DAY, SYS).elements, KERBIN.mu, DAY, dv)
+    seen = propagate(burned, 7 * DAY, SYS).elements
+    assert man.check_contact(contact, _as_orbit(seen), "Kerbin",
+                             7 * DAY, SYS) is None
 
 
 def test_detection_floor_by_gap():
@@ -367,7 +384,8 @@ def test_detection_floor_by_gap():
         while dv > 1e-5:
             burned = _prograde_burn(el, KERBIN.mu, 0.0, dv)
             seen = propagate(burned, gap, SYS).elements
-            if man.check_contact(contact, _as_orbit(seen), "Kerbin", gap, SYS) is None:
+            if man.check_contact(contact, _as_orbit(seen), "Kerbin", gap, SYS,
+                                 min_delta_v=0.0) is None:
                 break
             smallest = dv
             dv /= 2.0
@@ -408,7 +426,8 @@ def test_a_circular_orbit_still_notices_a_real_move():
     contact = _contact(circle)
     later = propagate(circle, 3 * DAY, SYS).elements
     moved = Elements(**{**later.__dict__, "mna": later.mna + math.radians(30)})
-    event = man.check_contact(contact, _as_orbit(moved), "Kerbin", 3 * DAY, SYS)
+    event = man.check_contact(contact, _as_orbit(moved), "Kerbin", 3 * DAY, SYS,
+                              min_delta_v=0.0)
     assert event is not None and "ARGLAT" in event.elements
 
 
@@ -435,7 +454,8 @@ def test_a_circular_equatorial_orbit_compares_true_longitude_only():
                              3 * DAY, SYS) is None
 
     moved = Elements(**{**later.__dict__, "mna": later.mna + math.radians(20)})
-    event = man.check_contact(contact, _as_orbit(moved), "Kerbin", 3 * DAY, SYS)
+    event = man.check_contact(contact, _as_orbit(moved), "Kerbin", 3 * DAY, SYS,
+                              min_delta_v=0.0)
     assert event is not None and "LONGITUDE" in event.elements
 
 
@@ -472,3 +492,49 @@ def test_a_lunar_gravity_assist_into_the_atmosphere_reads_as_decaying():
     event = man.check_contact(contact, _as_orbit(result.elements),
                               result.body, 30 * DAY, SYS)
     assert event is not None and event.kind == man.DECAYING
+
+
+# ------------------------------------------------- what the feed may say
+
+def test_the_news_line_says_only_that_it_moved():
+    """
+    Element names and the delta-v estimate are intelligence products. They
+    belong in the catalogue, where the player chose to go and look; putting
+    them in the feed hands every observer a free flight analysis and buries
+    the one thing that is actually news.
+    """
+    from merger import cli
+
+    event = man.Event("c-0007", man.BURNED, (0.0, 7 * DAY),
+                      detail="changed SMA, ECC, LPE, MNA; at least 29.95 m/s",
+                      elements=("SMA", "ECC", "LPE", "MNA"),
+                      delta_v=29.9482)
+    line = cli._intel_line(event, None)
+
+    assert "manoeuvred" in line
+    assert "7.0d" in line
+    for leaked in ("SMA", "ECC", "LPE", "MNA", "29.9", "m/s"):
+        assert leaked not in line, f"{leaked!r} leaked into the news feed"
+
+    # ...but the catalogue keeps all of it.
+    stored = event.to_json()
+    assert stored["elements"] == ["SMA", "ECC", "LPE", "MNA"]
+    assert stored["deltaVMs"] == pytest.approx(29.9482)
+    assert "at least 29.95 m/s" in stored["detail"]
+
+
+def test_a_reference_body_change_is_reported_without_a_price():
+    """
+    Being somewhere the propagated path does not reach needs no delta-v
+    estimate to be worth saying, and there is no sensible one to give: the
+    two orbits are about different bodies.
+    """
+    el = _elements(sma=800_000.0, ecc=0.01)
+    contact = _contact(el)
+    seen = propagate(el, DAY, SYS).elements
+    event = man.check_contact(contact, _as_orbit(seen), "Mun", DAY, SYS)
+    assert event is not None
+    assert event.kind == man.BURNED
+    assert event.elements == ("REF",)
+    assert event.delta_v is None
+    assert "deltaVMs" not in event.to_json()

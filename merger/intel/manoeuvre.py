@@ -25,6 +25,15 @@ a burn on every coasting vessel in the game.
 atmosphere decays on its own. Reporting that as a burn would be wrong, and
 it would also waste the one thing the player gets out of this: knowing that
 somebody chose to do something.
+
+**The threshold is in metres per second.** Element tolerances are a noise
+floor: they say the numbers moved further than arithmetic explains. They
+cannot say whether a human caused it, because a Kerbal stepping outside, a
+fairing coming off and a vessel settling into physics range all move the
+numbers too. So anything past the floor goes to `deltav.estimate`, and only
+a burn worth at least `MIN_REPORTED_DV` is reported. The floor still matters
+underneath: it keeps the expensive fit off the thousands of contacts that
+simply coasted.
 """
 
 from __future__ import annotations
@@ -33,6 +42,7 @@ import math
 from dataclasses import dataclass, field
 
 from merger.intel import catalogue as cat
+from merger.intel import deltav
 from merger.intel import propagate as prop
 from merger.intel.bodies import System, system
 from merger.merge.subspace import angle_difference
@@ -73,6 +83,13 @@ ECC_FLOOR      = 0.005                # below this, AOP is meaningless
 TOLERANCES_ARE_PROVISIONAL = True
 
 
+# The reported sensitivity. Overridable as `minReportedDvMs` in
+# config/intel.json. PROVISIONAL: it wants setting from recorded save pairs
+# for a physics load-in with no burn, an EVA and re-board, a small decouple
+# and a 0.1 m/s RCS nudge — the four things that must stay below it.
+MIN_REPORTED_DV = 0.5                 # m/s
+
+
 @dataclass
 class Event:
     """Something the observer may be told about a contact."""
@@ -83,6 +100,7 @@ class Event:
     elements:   tuple[str, ...] = ()     # which ones disagreed
     partner:    str = ""                 # the other contact, for a dock
     new_contact: str = ""                # the piece, for a split
+    delta_v:    float | None = None      # m/s, the cheapest burn that fits
 
     def to_json(self) -> dict:
         out: dict = {"type": self.kind, "window": list(self.window)}
@@ -90,6 +108,8 @@ class Event:
             out["detail"] = self.detail
         if self.elements:
             out["elements"] = list(self.elements)
+        if self.delta_v is not None:
+            out["deltaVMs"] = round(self.delta_v, 4)
         if self.partner:
             out["partner"] = self.partner
         if self.new_contact:
@@ -166,11 +186,13 @@ def compare(predicted: prop.Elements, observed: prop.Elements,
 
 
 def check_contact(contact: cat.Contact, observed_orbit: dict, observed_body: str,
-                  observed_ut: float, sys: System | None = None) -> Event | None:
+                  observed_ut: float, sys: System | None = None,
+                  min_delta_v: float = MIN_REPORTED_DV) -> Event | None:
     """
     Compare one contact against one fresh observation of it.
 
-    Returns an Event when something happened, None when the target coasted.
+    Returns an Event when something happened, None when the target coasted
+    or when whatever it did was smaller than `min_delta_v`.
     """
     sys = sys or system()
     if not contact.orbit or observed_ut <= contact.observed_ut:
@@ -212,8 +234,23 @@ def check_contact(contact: cat.Contact, observed_orbit: dict, observed_body: str
                      detail="periapsis is inside the atmosphere")
     if not off:
         return None
-    return Event(contact.contact_id, BURNED, window,
-                 detail="changed " + ", ".join(off), elements=tuple(off))
+
+    # Past the noise floor. Now the real question: how big a burn was it?
+    estimate = deltav.estimate(result.elements, observed, fresh_body.mu)
+    if estimate is None:
+        # No fit to be had. The elements moved and that is all we know, so
+        # say so rather than silently dropping a real event.
+        return Event(contact.contact_id, BURNED, window,
+                     detail="changed " + ", ".join(off), elements=tuple(off))
+    if estimate.delta_v < min_delta_v:
+        return None
+
+    detail = (f"changed {', '.join(off)}; at least "
+              f"{estimate.delta_v:.2f} m/s")
+    if not estimate.exact:
+        detail += " (no single burn fits; more than one, or a long one)"
+    return Event(contact.contact_id, BURNED, window, detail=detail,
+                 elements=tuple(off), delta_v=estimate.delta_v)
 
 
 # --------------------------------------------------------------- identity
