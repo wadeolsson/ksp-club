@@ -36,6 +36,7 @@ teleport.
 from __future__ import annotations
 
 import copy
+import math
 from dataclasses import dataclass
 
 from merger.sfs.parser import Node
@@ -248,3 +249,37 @@ def _fmt_days(seconds: float) -> str:
     if days < 1:
         return f"{seconds / 3600:.1f}h"
     return f"{days:.1f}d"
+
+
+# --- mean anomaly ---------------------------------------------------------
+
+TAU = 2.0 * math.pi
+
+
+def wrap_angle(radians: float) -> float:
+    """
+    Fold an angle into -pi..pi.
+
+    KSP's saves do not keep mean anomaly in that range — 164 of the 174
+    orbits in the club's current world state are outside it, one as far out
+    as 1252 radians — and the propagation here adds to it rather than
+    wrapping. The game copes, so stored values are left exactly as they are:
+    rewriting every orbit in every save to tidy a number nothing reads would
+    be a large change with no upside and a real chance of breaking a craft.
+
+    Comparisons are the problem. 0.01 and 2*pi + 0.01 are the same direction,
+    and a subtraction says they are six radians apart, so Phase 2's manoeuvre
+    detection would flag a burn on every coasting vessel it looked at. Wrap
+    at the point of comparison, never on the way into a file.
+    """
+    return (radians + math.pi) % TAU - math.pi
+
+
+def angle_difference(a: float, b: float) -> float:
+    """
+    The shortest signed turn from `b` to `a`, in -pi..pi.
+
+    Use this for every angular element — mean anomaly, LAN, argument of
+    periapsis — rather than subtracting the stored numbers.
+    """
+    return wrap_angle(a - b)

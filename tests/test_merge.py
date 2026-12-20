@@ -811,3 +811,45 @@ def test_debris_is_kept_forever_when_the_age_is_zero():
     junk.set("lct", "0")
     kept, removed = _purge_old_debris([junk], 10_000_000.0, 0)
     assert (len(kept), removed) == (1, 0)
+
+
+# ------------------------------------------------------ warnings never block
+
+def test_dangling_crew_warns_but_never_fails_the_merge():
+    """
+    A seat pointing at a Kerbal who is not in the roster is worth saying out
+    loud, and worth nothing else. Refusing to merge over it would strand the
+    whole club on a save none of them can fix.
+    """
+    from merger.merge.builder import build
+    from merger.sfs.parser import parse
+
+    from merger.sfs.parser import Node
+
+    root = parse(SAVE_WADE)
+    vessel = root.get_child("GAME").get_child("FLIGHTSTATE").get_children("VESSEL")[0]
+    part = Node("PART")
+    part.set("name", "mk1pod.v2")
+    part.set("crew", "Nobody Kerman")
+    vessel.children.append(part)
+
+    universal, rebuilt, warnings, _ = build({"wade": root})
+
+    assert "wade" in rebuilt
+    assert any("Nobody Kerman" in w for w in warnings)
+    assert any("load empty" in w for w in warnings)
+
+
+def test_a_club_notice_leads_the_feed():
+    from merger.merge.news import generate
+    from merger.sfs.parser import parse
+
+    universal = parse(SAVE_WADE)
+    news = generate(None, universal, [{"id": "wade", "agencyName": "Olsson"}],
+                    records=["First launch — claimed by wade"],
+                    notices=["INTELLIGENCE UPDATE: something changed"])
+
+    assert news["events"][0]["text"].startswith("INTELLIGENCE UPDATE")
+    assert news["events"][0]["agency"] == "KSP CLUB"
+    assert news["events"][0]["visibility"] == "public"
+    assert news["events"][1]["text"].startswith("First launch")

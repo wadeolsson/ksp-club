@@ -82,10 +82,19 @@ up in the saves repo README.
   cheating.
 - ~~Still remove `universal/` from the repo~~ — **not done, deliberately.**
   GitHub Actions runs the merge, and without a committed `universal/` it has
-  no previous world state between runs: the news diff and world continuity
-  both break. Removing it would also only be cosmetic, since `submissions/`
-  holds the same truth and has to stay. If this matters later the fix is
-  Option A's encrypted artifact, not deletion.
+  no previous world state between runs: the news diff, the ownership ledger
+  and world continuity all break. Removing it would also only be cosmetic,
+  since `submissions/` holds the same truth and has to stay.
+
+  **TODO.** The cheapest real improvement here is not encryption. Move
+  `universal/` — and later `intel/` — into a second private repo that only
+  the Actions deploy key can read, and have the merge check it out as a
+  step. Players keep pulling `ksp-club-saves` for their own output and never
+  see the full world state at all. That removes the easiest accidental
+  spoiler, the one where somebody clicks the wrong folder in GitHub Desktop
+  and learns where everybody is, without asking anybody to manage a keypair.
+  It does nothing about `submissions/`, which is why it is a mitigation and
+  not Option A.
 
 ### 0.2 Per-recipient news
 
@@ -945,3 +954,62 @@ Two bugs found along the way that are not about intel at all:
   produces and KSP appears to tolerate. Worth normalising before Phase 2,
   since manoeuvre detection compares mean anomaly at epoch and a wrapped
   comparison against an unwrapped value would false-alarm on everything.
+
+
+## Round 2 additions (Dec 20, 2026)
+
+### Audit coverage
+
+`ksp-club leaks` now checks five channels, not two:
+
+| Channel | What it checks |
+|---|---|
+| Vessel nodes | Owner entitlement; and for an earned contact, that the node honours the tier it claims (part count, placeholder part, crew, resource levels, agency name, plaque) |
+| Kerbal roster | Owner entitlement |
+| Flags | Plaque text and `placedBy` scanned for rival names |
+| `KSPClubScenario` | Tanker configs, transactions, trades and ownership lists scanned for rival names |
+| `ContractSystem` | Rescue and docking contracts scanned for rival vessel and Kerbal names |
+| News feeds | Per-event entitlement |
+
+The last three use a token scan: every rival's vessel names, crew names and
+agency name become forbidden words for a recipient who is not entitled to
+them, minus anything they earned at tier 2 or better. Tokens shorter than 5
+characters are not hunted, because they match everything.
+
+### Leaks found and fixed
+
+1. **Flag plaques.** Kent's Mun flag carries `PlaqueText = project nominal is
+   here on the mun` and `placedBy = Kent Kerman` — the agency and a crew name,
+   in free text, on a vessel that a telescope could only tell you was a flag.
+   Plaque fields are now blanked below tier 3. Reading a plaque means standing
+   in front of it, which turns a landing site into a reconnaissance target.
+
+2. **Stale ownership lists.** `KSPClubScenario.OWNED_KERBALS` in Kent's save
+   named six of Wade's Kerbals. The plugin claims on sight and never
+   un-claims, so these lists accumulate craft that were recovered and Kerbals
+   that turned out to be somebody else's. Both lists are now pruned against
+   the rebuilt save: 28 stale names and 86 stale ids dropped from Kent's
+   alone. This is the same stale-by-name reference that once let one player's
+   entry claim another player's Kerbal.
+
+### The ownership ledger
+
+`extract` no longer takes a submission's word for what it contains. The
+previous universal state is read first and supplies `persistentId → owner`;
+a vessel the ledger assigned to somebody else is refused with an orphan
+warning however the file is marked, including when `KSPCLUB_INTEL` has been
+deleted and `playerID` rewritten and the plugin's own `OWNED_VESSELS` vouches
+for it. Craft the ledger has never seen are new launches and pass normally,
+so this costs nothing in ordinary play. On the current saves it refuses 11
+vessels, all of them rival craft that arrived in an output save before fog of
+war existed and were claimed by the recipient's plugin.
+
+### Mean anomaly
+
+`wrap_angle` and `angle_difference` in `merger/merge/subspace.py`, with tests.
+Stored values are **not** rewritten: KSP copes with unwrapped mean anomaly,
+and rewriting every orbit in every save to tidy a number nothing reads is a
+large change with no upside. Phase 2 must compare angular elements through
+`angle_difference`, or it will flag a burn on every coasting vessel whose
+mean anomaly has wound past 2*pi — which is 164 of the 174 currently in the
+world.

@@ -477,3 +477,149 @@ def test_dangling_crew_is_reported():
     messages = _check_crew_integrity({"wade": root})
     assert len(messages) == 1
     assert "Jebediah Kerman" in messages[0]
+
+
+# ------------------------------------------------------- the ownership ledger
+
+def _flightstate_save(*vessels, ut="5000"):
+    root = Node("ROOT")
+    game = Node("GAME")
+    fs = Node("FLIGHTSTATE")
+    fs.set("UT", ut)
+    for v in vessels:
+        fs.children.append(v)
+    game.children.append(fs)
+    root.children.append(game)
+    return root
+
+
+def test_a_stamped_ghost_is_skipped():
+    from merger.merge.layers import extract
+
+    ghost, _ = _project([_vessel()], _catalogue_with(TIER_DETECTED))
+    contrib = extract(_flightstate_save(ghost[0]), "wade", claim_untagged=True)
+    assert contrib.vessels == []
+
+
+def test_a_ghost_with_the_stamp_deleted_becomes_an_orphan():
+    """
+    The stamp is one line in a text file. The ledger is not in that file.
+
+    This is the attack the ledger exists for: take the contact the merger
+    gave you, delete KSPCLUB_INTEL, and resubmit it as your own craft.
+    """
+    from merger.merge.layers import extract
+
+    ghost, _ = _project([_vessel(pid="4242")], _catalogue_with(TIER_INSPECTED))
+    doctored = ghost[0]
+    doctored.children.remove(doctored.get_child("KSPCLUB_INTEL"))
+    doctored.set("playerID", "wade")          # and claim it outright
+
+    save = _flightstate_save(doctored)
+    # the plugin's own list vouches for it too — the ledger still wins
+    scenario = Node("SCENARIO")
+    scenario.set("name", "KSPClubScenario")
+    owned = Node("OWNED_VESSELS")
+    owned.values.append(["id", "4242"])
+    scenario.children.append(owned)
+    save.get_child("GAME").children.append(scenario)
+
+    ledger = {"4242": "ed"}
+    contrib = extract(save, "wade", claim_untagged=True, prior_owners=ledger)
+
+    assert contrib.vessels == []
+    assert any("Orphan vessel" in w and "belongs to ed" in w
+               for w in contrib.warnings)
+
+
+def test_the_ledger_still_lets_you_keep_your_own_craft():
+    from merger.merge.layers import extract
+
+    mine = _vessel(name="My Probe", owner="wade", pid="7")
+    contrib = extract(_flightstate_save(mine), "wade",
+                      prior_owners={"7": "wade"})
+    assert [v.get("name") for v in contrib.vessels] == ["My Probe"]
+
+
+def test_the_ledger_does_not_block_a_new_launch():
+    """A craft built this week is in nobody's ledger yet."""
+    from merger.merge.layers import extract
+
+    fresh = _vessel(name="Brand New", owner="wade", pid="999")
+    contrib = extract(_flightstate_save(fresh), "wade",
+                      prior_owners={"7": "ed"})
+    assert [v.get("name") for v in contrib.vessels] == ["Brand New"]
+
+
+def test_without_a_ledger_nothing_changes():
+    """First merge of a world: there is no previous state to check against."""
+    from merger.merge.layers import extract
+
+    mine = _vessel(name="My Probe", owner="wade", pid="7")
+    contrib = extract(_flightstate_save(mine), "wade")
+    assert len(contrib.vessels) == 1
+
+
+def test_previous_owners_reads_the_universal_state():
+    from merger.merge.layers import previous_owners
+
+    universal = _flightstate_save(
+        _vessel(name="A", owner="ed", pid="1"),
+        _vessel(name="B", owner="kent", pid="2"),
+    )
+    assert previous_owners(universal) == {"1": "ed", "2": "kent"}
+    assert previous_owners(None) == {}
+
+
+# ------------------------------------------------------------------- plaques
+
+def _flag(owner="kent", pid="5", plaque="project nominal is here",
+          placed_by="Kent Kerman"):
+    v = Node("VESSEL")
+    v.set("persistentId", pid)
+    v.set("name", "1st!")
+    v.set("type", "Flag")
+    v.set("sit", "LANDED")
+    v.set("playerID", owner)
+    v.set("agencyName", "Project Nominal")
+    v.children.append(_orbit())
+    part = Node("PART")
+    part.set("name", "flag")
+    module = Node("MODULE")
+    module.set("name", "FlagSite")
+    module.set("placedBy", placed_by)
+    module.set("PlaqueText", plaque)
+    part.children.append(module)
+    v.children.append(part)
+    return v
+
+
+def test_a_flag_at_tier_two_keeps_the_flag_and_loses_the_plaque():
+    """Reading a plaque means standing in front of it."""
+    cat = _catalogue_with(TIER_IDENTIFIED, pid="5", name="1st!")
+    out, _ = _project([_flag()], cat)
+    module = out[0].get_children("PART")[0].get_children("MODULE")[0]
+    assert module.get("PlaqueText") == ""
+    assert module.get("placedBy") == ""
+    assert module.get("name") == "FlagSite"      # the module itself survives
+
+
+def test_a_flag_at_tier_three_can_be_read():
+    cat = _catalogue_with(TIER_INSPECTED, pid="5", name="1st!")
+    out, _ = _project([_flag()], cat)
+    module = out[0].get_children("PART")[0].get_children("MODULE")[0]
+    assert module.get("PlaqueText") == "project nominal is here"
+    assert module.get("placedBy") == "Kent Kerman"
+
+
+def test_an_undetected_flag_is_absent():
+    out, _ = _project([_flag()], Catalogue(player="wade"))
+    assert out == []
+
+
+def test_a_flag_at_tier_one_is_just_a_contact():
+    cat = _catalogue_with(TIER_DETECTED, pid="5")
+    out, _ = _project([_flag()], cat)
+    assert out[0].get("name") == "Contact 1"
+    assert out[0].get("playerID") == ""
+    assert out[0].get_children("PART")[0].get("name").startswith("KSPClub.Contact")

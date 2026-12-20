@@ -113,7 +113,37 @@ class PlayerContribution:
     warnings: list[str] = field(default_factory=list)
 
 
-def extract(root: Node, player_id: str, claim_untagged: bool = True) -> PlayerContribution:
+def previous_owners(universal: Node | None) -> dict[str, str]:
+    """
+    persistentId → the player the last merge assigned it to.
+
+    This is the ledger `extract` checks a submission against. Without it the
+    merger trusts whatever the save says, and a save is a text file on
+    somebody else's computer.
+    """
+    if universal is None:
+        return {}
+    game = universal.get_child("GAME")
+    if game is None:
+        return {}
+    flightstate = game.get_child("FLIGHTSTATE")
+    if flightstate is None:
+        return {}
+    out: dict[str, str] = {}
+    for vessel in flightstate.get_children("VESSEL"):
+        pid   = vessel.get("persistentId", "")
+        owner = vessel.get("playerID", "")
+        if pid and owner:
+            out[pid] = owner
+    return out
+
+
+def extract(
+    root: Node,
+    player_id: str,
+    claim_untagged: bool = True,
+    prior_owners: dict[str, str] | None = None,
+) -> PlayerContribution:
     """
     Extract a PlayerContribution from a parsed save file.
 
@@ -122,6 +152,17 @@ def extract(root: Node, player_id: str, claim_untagged: bool = True) -> PlayerCo
          by the plugin's in-memory tracking, survives before playerID stamp works)
       2. playerID field stamped on the vessel/Kerbal node by the plugin
       3. No playerID → claim_untagged fallback (pre-plugin saves)
+
+    `prior_owners` is the previous merge's assignment of persistentId to
+    player. When supplied, it overrules everything in the submission: a
+    vessel the ledger gave to somebody else is never accepted here, whatever
+    the file claims. Vessels the ledger has never seen are new launches and
+    go through the normal rules.
+
+    This is what makes the fog honest. Contacts are written into a player's
+    save and come back next week in their submission; the stamp is skipped,
+    but a stamp is one line anybody could delete. The ledger cannot be
+    deleted from here, because it does not live here.
     """
     game = root.get_child("GAME")
     if game is None:
@@ -161,6 +202,19 @@ def extract(root: Node, player_id: str, claim_untagged: bool = True) -> PlayerCo
         # hand the observer a free copy of what they were only watching.
         if vessel.get_child("KSPCLUB_INTEL") is not None:
             continue
+
+        # The ledger has the final say. A ghost with its stamp deleted still
+        # carries a persistentId the last merge handed to somebody else, and
+        # that is the thing a text editor cannot talk its way out of.
+        if prior_owners:
+            ledger_owner = prior_owners.get(pid)
+            if ledger_owner is not None and ledger_owner != player_id:
+                contrib.warnings.append(
+                    f"Orphan vessel '{vessel.get('name', '?')}' "
+                    f"(persistentId {pid}) appeared in {player_id}'s save but "
+                    f"belongs to {ledger_owner} — ignored."
+                )
+                continue
 
         # Vessel transfer: player has gifted this vessel to someone else.
         # Change ownership now so it lands in the target's save after this merge.

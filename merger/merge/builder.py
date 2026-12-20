@@ -41,6 +41,7 @@ def build(
     debris_max_age_days: float | None = None,
     catalogues: dict | None = None,
     fog_of_war: bool = False,
+    prior_owners: dict[str, str] | None = None,
 ) -> tuple[Node, dict[str, Node], list[str], dict[str, subspace_mod.Subspace]]:
     """
     Run the full merge pipeline.
@@ -58,6 +59,9 @@ def build(
                         it up (default DEBRIS_MAX_AGE_DAYS; 0 keeps it forever)
         catalogues:     {player_id: intel.Catalogue} — each player's contacts.
                         Updated in place by the tracking-station sweep.
+        prior_owners:   {persistentId: player_id} from the previous universal
+                        state — the ownership ledger a submission is checked
+                        against, so a doctored save cannot claim a rival craft
         fog_of_war:     project rivals through the catalogue instead of handing
                         every player the whole universe. Off keeps the old
                         behaviour exactly, so a club can turn it on for a
@@ -74,7 +78,8 @@ def build(
     # Step 1 — extract contributions
     contributions: dict[str, PlayerContribution] = {}
     for player_id, root in submissions.items():
-        contrib = extract(root, player_id, claim_untagged)
+        contrib = extract(root, player_id, claim_untagged,
+                          prior_owners=prior_owners)
         contributions[player_id] = contrib
         warnings.extend(contrib.warnings)
 
@@ -191,6 +196,7 @@ def build(
         )
         if launch_sites:
             _inject_launch_sites(rebuilt[player_id], launch_sites)
+        warnings.extend(_prune_ownership_lists(player_id, rebuilt[player_id]))
 
     # Step 8 — settle transaction funds in the rebuilt saves
     warnings.extend(_settle_transaction_funds(all_tx, rebuilt))
@@ -345,6 +351,66 @@ def _reduce_vessel_fuel(vessel: Node, resource: str, amount: float) -> float:
             except ValueError:
                 pass
     return amount - remaining
+
+
+def _prune_ownership_lists(player_id: str, save_root: Node) -> list[str]:
+    """
+    Cut OWNED_VESSELS and OWNED_KERBALS down to what the player actually has.
+
+    The plugin claims a vessel or a Kerbal the moment it sees one and never
+    un-claims, so these lists accumulate: craft that were recovered, Kerbals
+    that turned out to belong to somebody else, names from before ownership
+    worked properly. Carrying that forward is wrong twice over. It is a
+    standing leak, because the list is plain text naming rival crew. And it
+    is the same stale-by-name reference that once let one player's entry
+    claim another player's Kerbal.
+
+    The rebuilt save is the authority: if it is not in your roster or your
+    flight state, it is not yours.
+    """
+    game = save_root.get_child("GAME")
+    if game is None:
+        return []
+
+    roster = game.get_child("ROSTER")
+    mine_kerbals = {
+        k.get("name", "") for k in (roster.get_children("KERBAL") if roster else [])
+        if k.get("playerID", "") == player_id
+    }
+    flightstate = game.get_child("FLIGHTSTATE")
+    mine_vessels = {
+        v.get("persistentId", "")
+        for v in (flightstate.get_children("VESSEL") if flightstate else [])
+        if v.get("playerID", "") == player_id
+    }
+
+    messages: list[str] = []
+    for scenario in game.get_children("SCENARIO"):
+        if scenario.get("name") != "KSPClubScenario":
+            continue
+
+        block = scenario.get_child("OWNED_KERBALS")
+        if block is not None:
+            before = len(block.values)
+            block.values = [kv for kv in block.values if kv[1] in mine_kerbals]
+            dropped = before - len(block.values)
+            if dropped:
+                messages.append(
+                    f"{player_id}: dropped {dropped} stale name(s) from "
+                    f"OWNED_KERBALS."
+                )
+
+        block = scenario.get_child("OWNED_VESSELS")
+        if block is not None:
+            before = len(block.values)
+            block.values = [kv for kv in block.values if kv[1] in mine_vessels]
+            dropped = before - len(block.values)
+            if dropped:
+                messages.append(
+                    f"{player_id}: dropped {dropped} stale id(s) from "
+                    f"OWNED_VESSELS."
+                )
+    return messages
 
 
 def _inject_launch_sites(save_root: Node, launch_sites: dict[str, str]) -> None:

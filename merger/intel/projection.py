@@ -57,6 +57,13 @@ _VESSEL_STRIP: tuple[str, ...] = ("agencyName", "playerID")
 # Children of a VESSEL that a tier 1 contact has no business carrying.
 _TIER1_DROP_CHILDREN: frozenset[str] = frozenset({"FLIGHTPLAN", "ACTIONGROUPS"})
 
+# A flag is a vessel, and it is the chattiest one in the game: the plaque
+# carries free text the player wrote and the name of the Kerbal who planted
+# it. Reading a plaque means standing in front of it, so it is a tier 3 fact
+# — which turns "go and photograph their landing site" into a real errand
+# with a real payoff, instead of something the save hands over.
+_PLAQUE_FIELDS: tuple[str, ...] = ("PlaqueText", "placedBy")
+
 
 def project(
     player_id: str,
@@ -123,6 +130,7 @@ def as_contact(vessel: Node, contact: cat.Contact) -> Node:
     if contact.tier == cat.TIER_IDENTIFIED:
         _strip_crew(clone)
         _empty_resources(clone)
+        _blank_plaque(clone)
     else:
         _reduce_to_placeholder(clone, contact)
 
@@ -168,6 +176,21 @@ def _apply_observed_orbit(vessel: Node, contact: cat.Contact) -> None:
         orbit.set(key, repr(value) if isinstance(value, float) else str(value))
     orbit.set("EPH", repr(contact.observed_ut))
     vessel.set("lastUT", repr(contact.observed_ut))
+
+
+def _blank_plaque(vessel: Node) -> None:
+    """
+    Keep the flag, lose what it says.
+
+    The fields are emptied rather than removed: KSP writes them for every
+    flag, and a FlagSite module that has lost them is a shape the game has
+    never seen.
+    """
+    for part in vessel.get_children("PART"):
+        for module in part.get_children("MODULE"):
+            for field in _PLAQUE_FIELDS:
+                if module.get(field, "") != "":
+                    module.set(field, "")
 
 
 def _strip_crew(vessel: Node) -> None:

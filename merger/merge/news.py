@@ -44,6 +44,7 @@ def generate(
     new_universal: Node,
     players: list[dict],
     records: list[str] | None = None,
+    notices: list[str] | None = None,
 ) -> dict:
     """
     Diff old and new universal states. Returns a news dict:
@@ -57,6 +58,11 @@ def generate(
     OBSERVABLE ones carry a `subject` (the player whose programme it exposes)
     and a `vesselId`, so `visibility.split_news` can decide who hears them.
     This function builds the whole truth; it never filters.
+
+    `notices` are club announcements from the merger itself — a rule
+    changing, rather than something somebody did. They go first, above even
+    the records, because a player who does not read them will misread
+    everything below.
     """
     player_map = {p["id"]: p for p in players}
 
@@ -69,6 +75,13 @@ def generate(
     old_vessels = _vessel_dict(old_fs)
 
     events: list[dict] = []
+
+    # --- club notices: read these first or the rest will mislead you ---
+    for line in (notices or []):
+        events.append({
+            "player": "", "agency": "KSP CLUB", "text": line,
+            "visibility": PUBLIC,
+        })
 
     # --- hall of fame: a first can never happen again, so it leads ---
     for line in (records or []):

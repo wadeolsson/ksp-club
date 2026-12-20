@@ -49,6 +49,33 @@ class Config:
         """Tunables for fog of war. Absent is fine; the defaults are the spec."""
         return self.saves_repo / "config" / "intel.json"
 
+    @property
+    def intel_state_file(self) -> Path:
+        """
+        Merger bookkeeping for fog of war — not settings.
+
+        Separate from config/intel.json because that file is the club's to
+        edit and this one is the merger's to write. Mixing them means a
+        hand-edit can silently undo a one-shot announcement, or a merge can
+        clobber a tuning value somebody set that morning.
+        """
+        return self.saves_repo / "intel" / "state.json"
+
+    def load_intel_state(self) -> dict:
+        if not self.intel_state_file.exists():
+            return {}
+        try:
+            with open(self.intel_state_file, encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, json.JSONDecodeError):
+            return {}
+
+    def save_intel_state(self, state: dict) -> None:
+        self.intel_state_file.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.intel_state_file, "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=2)
+            f.write("\n")
+
     def catalogue_file(self, player_id: str) -> Path:
         """One player's contact catalogue. Merger-owned; the plugin never writes it."""
         return self.saves_repo / "intel" / f"{player_id}.json"

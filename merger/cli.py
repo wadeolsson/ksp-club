@@ -22,6 +22,7 @@ from merger.sfs.serializer import serialize
 from merger.merge.builder import build
 from merger.merge.mods import load_modlist
 from merger.merge.layers import extract
+from merger.merge import layers as layers_mod
 from merger.merge import launchsites
 from merger.merge import records
 import merger.config as cfg
@@ -387,6 +388,13 @@ def cmd_merge(args: argparse.Namespace) -> int:
         for p in players
     }
 
+    intel_state = config.load_intel_state()
+
+    # The previous world state is the ownership ledger. It has to be read
+    # before anything is extracted, because it is what decides whether a
+    # vessel in a submission is really the submitter's.
+    old_universal = _load_old_universal(config)
+
     # 4. Run merge
     print(f"\nMerging {len(submissions)} submission(s)...")
     try:
@@ -397,6 +405,7 @@ def cmd_merge(args: argparse.Namespace) -> int:
             sync_config={p["id"]: p for p in players},
             launch_sites=launchsites.home_sites(players),
             debris_max_age_days=intel_cfg.get("debrisMaxAgeDays"),
+            prior_owners=layers_mod.previous_owners(old_universal),
             catalogues=catalogues,
             fog_of_war=fog_of_war,
         )
@@ -412,7 +421,8 @@ def cmd_merge(args: argparse.Namespace) -> int:
     for pid, root in submissions.items():
         try:
             contributions[pid] = extract(
-                root, pid, getattr(args, "claim_untagged", True)
+                root, pid, getattr(args, "claim_untagged", True),
+                prior_owners=layers_mod.previous_owners(old_universal),
             )
         except Exception:
             continue
@@ -430,16 +440,6 @@ def cmd_merge(args: argparse.Namespace) -> int:
         print(_warn("\nDry run — no files written."))
     else:
         print("\nWriting output...")
-
-        # Load OLD universal before overwriting (needed for news diff)
-        old_universal = None
-        old_universal_path = config.universal_dir / "persistent.sfs"
-        if old_universal_path.exists():
-            try:
-                with open(old_universal_path, encoding="utf-8") as f:
-                    old_universal = parse(f.read())
-            except Exception:
-                pass  # first merge — no old universal
 
         # Universal state
         config.universal_dir.mkdir(parents=True, exist_ok=True)
@@ -460,7 +460,17 @@ def cmd_merge(args: argparse.Namespace) -> int:
         from merger.merge.news import generate as gen_news, write as write_news
         from merger.merge import visibility
 
-        news      = gen_news(old_universal, universal, players, records=new_records)
+        # Fog of war changes what a save means, so it is announced once, in
+        # the week it starts. Without this the first fogged save looks like
+        # the merger lost everybody's ships.
+        notices: list[str] = []
+        if fog_of_war and not intel_state.get("fogAnnounced"):
+            notices.append(FOG_NOTICE)
+            intel_state["fogAnnounced"] = True
+            config.save_intel_state(intel_state)
+
+        news      = gen_news(old_universal, universal, players,
+                             records=new_records, notices=notices)
         relations = visibility.Relations.from_contributions(contributions.values())
 
         # Holding a contact on a vessel entitles you to the news about it:
@@ -1011,6 +1021,29 @@ def cmd_records(args: argparse.Namespace) -> int:
     return 0
 
 
+FOG_NOTICE = (
+    "INTELLIGENCE UPDATE: rival craft no longer appear in your save as "
+    "themselves. What you see now is your own tracking data — a contact at "
+    "the orbit you last observed it in, labelled 'Contact N' until you get a "
+    "better look. Nobody's ships have gone anywhere; you have simply stopped "
+    "being told where they are. Your own fleet is unchanged, and agencies "
+    "you are both Friendly with still see each other in full. Upgrading the "
+    "tracking station is the cheapest way to see further."
+)
+
+
+def _load_old_universal(config) -> "Node | None":
+    """The previous world state, or None on the club's first merge."""
+    path = config.universal_dir / "persistent.sfs"
+    if not path.exists():
+        return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            return parse(f.read())
+    except Exception:
+        return None
+
+
 def cmd_intel(args: argparse.Namespace) -> int:
     """Print each player's contact catalogue, newest observation first."""
     from merger.intel.catalogue import Catalogue, TIER_NAMES
@@ -1099,7 +1132,8 @@ def cmd_leaks(args: argparse.Namespace) -> int:
             contributions.append(extract(parse(f.read()), pid, claim_untagged=False))
     relations = Relations.from_contributions(contributions)
 
-    report = leaks_mod.audit(outputs, players, relations, feeds)
+    secrets = leaks_mod.secrets_of(contributions, players)
+    report  = leaks_mod.audit(outputs, players, relations, feeds, secrets=secrets)
     names  = {p["id"]: p.get("agencyName", p["id"]) for p in players}
 
     print()

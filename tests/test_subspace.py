@@ -193,3 +193,65 @@ def test_bad_horizon_falls_back_to_strict_with_a_warning():
     subs, warnings = subspace.resolve({"wade": 1000.0}, {"wade": {"horizon": "wat"}})
     assert subs["wade"].horizon == subspace.HORIZON_STRICT
     assert any("unknown horizon" in w for w in warnings)
+
+
+# ------------------------------------------------------------ angle wrapping
+
+import math
+
+from merger.merge.subspace import angle_difference, wrap_angle
+
+
+def test_wrap_leaves_an_angle_already_in_range():
+    assert wrap_angle(0.5) == pytest.approx(0.5)
+    assert wrap_angle(-0.5) == pytest.approx(-0.5)
+
+
+def test_wrap_folds_a_full_turn_away():
+    assert wrap_angle(2 * math.pi + 0.25) == pytest.approx(0.25)
+    assert wrap_angle(-2 * math.pi - 0.25) == pytest.approx(-0.25)
+
+
+def test_wrap_handles_the_values_real_saves_actually_hold():
+    """The club's universal state has a mean anomaly of 1252.7 radians."""
+    folded = wrap_angle(1252.6869918047707)
+    assert -math.pi <= folded <= math.pi
+    remainder = (1252.6869918047707 - folded) % (2 * math.pi)
+    assert min(remainder, 2 * math.pi - remainder) < 1e-9
+
+
+def test_wrap_is_idempotent():
+    for value in (0.0, 3.0, -3.0, 1252.687, -47.2):
+        assert wrap_angle(wrap_angle(value)) == pytest.approx(wrap_angle(value))
+
+
+def test_the_boundary_stays_in_range():
+    for value in (math.pi, -math.pi, 3 * math.pi):
+        assert -math.pi <= wrap_angle(value) <= math.pi
+
+
+def test_difference_across_the_wrap_is_small():
+    """
+    The whole point: these two are the same direction, and a plain
+    subtraction would call them six radians apart.
+    """
+    assert angle_difference(0.01, 2 * math.pi + 0.01) == pytest.approx(0.0, abs=1e-9)
+    assert abs(angle_difference(0.05, -0.05)) == pytest.approx(0.1)
+    assert abs(angle_difference(-0.05, 0.05)) == pytest.approx(0.1)
+
+
+def test_difference_is_signed_and_antisymmetric():
+    assert angle_difference(1.0, 0.5) == pytest.approx(0.5)
+    assert angle_difference(0.5, 1.0) == pytest.approx(-0.5)
+
+
+def test_difference_never_exceeds_pi():
+    for a, b in ((0.0, math.pi - 0.01), (5.0, -5.0), (1252.687, 0.0)):
+        assert abs(angle_difference(a, b)) <= math.pi + 1e-12
+
+
+def test_a_real_burn_is_still_visible_through_the_wrap():
+    """Wrapping must not hide a manoeuvre, only the bookkeeping."""
+    before = 1252.6869918047707
+    after  = before + 0.4
+    assert abs(angle_difference(after, before)) == pytest.approx(0.4)

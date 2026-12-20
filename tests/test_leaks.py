@@ -249,3 +249,107 @@ def test_a_tier_three_contact_may_carry_everything():
         tier=3, parts=5, part_name="mk1pod.v2",
         crew="Jebediah Kerman", amount="180", agency="Kent Industries"))}
     assert leaks.audit(outputs, PLAYERS).clean
+
+
+# ------------------------------------------------- flags and scenario blocks
+
+def _secrets():
+    return {"kent": {"Mun Lander", "Kent Kerman", "Project Nominal"},
+            "ed":   {"Tug Bravo", "Jebediah Kerman"}}
+
+
+def _save_with_scenario(name, *values):
+    root = Node("ROOT")
+    game = Node("GAME")
+    game.children.append(Node("FLIGHTSTATE"))
+    s = Node("SCENARIO")
+    s.set("name", name)
+    for key, value in values:
+        s.set(key, value)
+    game.children.append(s)
+    root.children.append(game)
+    return root
+
+
+def test_a_contract_naming_a_rival_kerbal_is_a_leak():
+    outputs = {"wade": _save_with_scenario(
+        "ContractSystem", ("synopsis", "Rescue Kent Kerman from orbit"))}
+    report = leaks.audit(outputs, PLAYERS, secrets=_secrets())
+    assert [e.kind for e in report.leaked] == [leaks.SCENARIO]
+    assert "Kent Kerman" in report.leaked[0].detail
+    assert report.leaked[0].subject == "kent"
+
+
+def test_a_club_scenario_naming_a_rival_craft_is_a_leak():
+    outputs = {"wade": _save_with_scenario(
+        "KSPClubScenario", ("note", "fuel sold to Mun Lander"))}
+    report = leaks.audit(outputs, PLAYERS, secrets=_secrets())
+    assert "Mun Lander" in report.leaked[0].detail
+
+
+def test_an_unscanned_scenario_is_left_alone():
+    """ProgressTracking is the player's own history, not a cross-reference."""
+    outputs = {"wade": _save_with_scenario(
+        "ProgressTracking", ("crews", "Kent Kerman"))}
+    assert leaks.audit(outputs, PLAYERS, secrets=_secrets()).clean
+
+
+def test_your_own_names_are_not_leaks():
+    secrets = {"wade": {"Bill Kerman"}, "kent": {"Kent Kerman"}}
+    outputs = {"wade": _save_with_scenario(
+        "ContractSystem", ("synopsis", "Rescue Bill Kerman"))}
+    assert leaks.audit(outputs, PLAYERS, secrets=secrets).clean
+
+
+def test_a_mutual_friends_names_are_not_leaks():
+    rel = Relations({"wade": {"kent": FRIENDLY}, "kent": {"wade": FRIENDLY}})
+    outputs = {"wade": _save_with_scenario(
+        "ContractSystem", ("synopsis", "Rescue Kent Kerman"))}
+    assert leaks.audit(outputs, PLAYERS, rel, secrets=_secrets()).clean
+
+
+def test_a_name_you_earned_at_tier_two_is_not_a_leak_elsewhere():
+    """Identifying a craft is the point of tier 2."""
+    root = _save_with_scenario("ContractSystem", ("synopsis", "near Mun Lander"))
+    fs = root.get_child("GAME").get_child("FLIGHTSTATE")
+    contact = _contact_vessel(name="Mun Lander", tier=2, part_name="mk1pod.v2")
+    fs.children.append(contact)
+    assert leaks.audit({"wade": root}, PLAYERS, secrets=_secrets()).clean
+
+
+def test_a_flag_whose_plaque_names_a_rival_is_a_leak():
+    root = Node("ROOT")
+    game = Node("GAME")
+    fs = Node("FLIGHTSTATE")
+    flag = Node("VESSEL")
+    flag.set("name", "1st!")
+    flag.set("type", "Flag")
+    part = Node("PART")
+    module = Node("MODULE")
+    module.set("name", "FlagSite")
+    module.set("PlaqueText", "Project Nominal was here")
+    part.children.append(module)
+    flag.children.append(part)
+    fs.children.append(flag)
+    game.children.append(fs)
+    root.children.append(game)
+
+    report = leaks.audit({"wade": root}, PLAYERS, secrets=_secrets())
+    assert any(e.kind == leaks.FLAG for e in report.leaked)
+
+
+def test_a_contact_whose_plaque_survived_is_a_leak():
+    v = _contact_vessel(tier=2, part_name="mk1pod.v2")
+    module = Node("MODULE")
+    module.set("name", "FlagSite")
+    module.set("placedBy", "Kent Kerman")
+    v.get_children("PART")[0].children.append(module)
+    report = leaks.audit({"wade": _save_with(v)}, PLAYERS)
+    assert "plaque" in report.leaked[0].detail
+
+
+def test_short_tokens_are_not_hunted():
+    """'Bob' would match half the save. A token has to be distinctive."""
+    secrets = {"kent": {"Bob"}}
+    outputs = {"wade": _save_with_scenario("ContractSystem", ("x", "Bobcat"))}
+    assert leaks.audit(outputs, PLAYERS, secrets=secrets).clean

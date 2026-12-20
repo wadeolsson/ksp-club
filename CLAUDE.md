@@ -311,7 +311,24 @@ until somebody flies a camera over it.
 
 `ksp-club intel [player]` prints the catalogues. `ksp-club leaks` is the
 tripwire: with fog on it reports **no leaks** on the current saves, with it off
-it reports 58.
+it reports 58. It checks vessel nodes, the Kerbal roster, flag plaques,
+`KSPClubScenario`, `ContractSystem` and the news feeds; for an earned contact
+it verifies the node really honours the tier it claims.
+
+Two further defences, both independent of `fogOfWar`:
+
+- **The ownership ledger.** `extract` reads `persistentId → owner` from the
+  previous universal state and refuses any vessel the ledger gave to somebody
+  else, whatever the submission says. A contact with its `KSPCLUB_INTEL` stamp
+  deleted and `playerID` rewritten becomes an orphan warning, not a free
+  spacecraft. New launches are not in the ledger and pass normally.
+- **Ownership lists are pruned.** `OWNED_VESSELS` and `OWNED_KERBALS` are cut
+  down to what the rebuilt save actually contains. The plugin claims on sight
+  and never un-claims, so they accumulate rival names.
+
+Angular comparisons must go through `subspace.angle_difference`. Stored mean
+anomaly is left unwrapped (KSP copes, and 164 of 174 current orbits are
+outside -pi..pi); wrapping happens at the point of comparison only.
 
 ## Plugin Config (`player.cfg`)
 
