@@ -1,0 +1,286 @@
+{
+  "_generated_by": "tools/gen_bodies.py",
+  "bodies": {
+    "Bop": {
+      "atmosphere": 0,
+      "mu": 2486834900.0,
+      "orbit": {
+        "ecc": 0.235,
+        "eph": 0.0,
+        "inc": 15.0,
+        "lan": 10.0,
+        "lpe": 25.0,
+        "mna": 0.9,
+        "sma": 128500000.0
+      },
+      "parent": "Jool",
+      "radius": 65000,
+      "ref": 11,
+      "soi": 1221060.861397352
+    },
+    "Dres": {
+      "atmosphere": 0,
+      "mu": 21484489000.0,
+      "orbit": {
+        "ecc": 0.145,
+        "eph": 0.0,
+        "inc": 5.0,
+        "lan": 280.0,
+        "lpe": 90.0,
+        "mna": 3.14,
+        "sma": 40839348203.0
+      },
+      "parent": "Kerbol",
+      "radius": 138000,
+      "ref": 15,
+      "soi": 32832839.763400655
+    },
+    "Duna": {
+      "atmosphere": 50000,
+      "mu": 301363210000.0,
+      "orbit": {
+        "ecc": 0.051,
+        "eph": 0.0,
+        "inc": 0.06,
+        "lan": 135.5,
+        "lpe": 0.0,
+        "mna": 3.14,
+        "sma": 20726155264.0
+      },
+      "parent": "Kerbol",
+      "radius": 320000,
+      "ref": 6,
+      "soi": 47921949.1596144
+    },
+    "Eeloo": {
+      "atmosphere": 0,
+      "mu": 74410815000.0,
+      "orbit": {
+        "ecc": 0.26,
+        "eph": 0.0,
+        "inc": 6.15,
+        "lan": 50.0,
+        "lpe": 260.0,
+        "mna": 3.14,
+        "sma": 90118820000.0
+      },
+      "parent": "Kerbol",
+      "radius": 210000,
+      "ref": 16,
+      "soi": 119082941.74060374
+    },
+    "Eve": {
+      "atmosphere": 90000,
+      "mu": 8171730200000.0,
+      "orbit": {
+        "ecc": 0.01,
+        "eph": 0.0,
+        "inc": 2.1,
+        "lan": 15.0,
+        "lpe": 0.0,
+        "mna": 3.14,
+        "sma": 9832684544.0
+      },
+      "parent": "Kerbol",
+      "radius": 700000,
+      "ref": 5,
+      "soi": 85109364.46648951
+    },
+    "Gilly": {
+      "atmosphere": 0,
+      "mu": 8289449.8,
+      "orbit": {
+        "ecc": 0.55,
+        "eph": 0.0,
+        "inc": 12.0,
+        "lan": 80.0,
+        "lpe": 10.0,
+        "mna": 0.9,
+        "sma": 31500000.0
+      },
+      "parent": "Eve",
+      "radius": 13000,
+      "ref": 13,
+      "soi": 126123.27179534175
+    },
+    "Ike": {
+      "atmosphere": 0,
+      "mu": 18568369000.0,
+      "orbit": {
+        "ecc": 0.03,
+        "eph": 0.0,
+        "inc": 0.2,
+        "lan": 0.0,
+        "lpe": 0.0,
+        "mna": 1.7,
+        "sma": 3200000.0
+      },
+      "parent": "Duna",
+      "radius": 130000,
+      "ref": 7,
+      "soi": 1049598.9517146116
+    },
+    "Jool": {
+      "atmosphere": 200000,
+      "mu": 282528000000000.0,
+      "orbit": {
+        "ecc": 0.05,
+        "eph": 0.0,
+        "inc": 1.304,
+        "lan": 52.0,
+        "lpe": 0.0,
+        "mna": 0.1,
+        "sma": 68773560320.0
+      },
+      "parent": "Kerbol",
+      "radius": 6000000,
+      "ref": 8,
+      "soi": 2455985166.4543757
+    },
+    "Kerbin": {
+      "atmosphere": 70000,
+      "mu": 3531600000000.0,
+      "orbit": {
+        "ecc": 0.0,
+        "eph": 0.0,
+        "inc": 0.0,
+        "lan": 0.0,
+        "lpe": 0.0,
+        "mna": 3.14,
+        "sma": 13599840256.0
+      },
+      "parent": "Kerbol",
+      "radius": 600000,
+      "ref": 1,
+      "soi": 84159286.33124468
+    },
+    "Kerbol": {
+      "atmosphere": 600000,
+      "mu": 1.1723328e+18,
+      "orbit": null,
+      "parent": null,
+      "radius": 261600000,
+      "ref": 0,
+      "soi": Infinity
+    },
+    "Laythe": {
+      "atmosphere": 50000,
+      "mu": 1962000000000.0,
+      "orbit": {
+        "ecc": 0.0,
+        "eph": 0.0,
+        "inc": 0.0,
+        "lan": 0.0,
+        "lpe": 0.0,
+        "mna": 3.14,
+        "sma": 27184000.0
+      },
+      "parent": "Jool",
+      "radius": 500000,
+      "ref": 9,
+      "soi": 3723645.8111330215
+    },
+    "Minmus": {
+      "atmosphere": 0,
+      "mu": 1765800000.0,
+      "orbit": {
+        "ecc": 0.0,
+        "eph": 0.0,
+        "inc": 6.0,
+        "lan": 78.0,
+        "lpe": 38.0,
+        "mna": 0.9,
+        "sma": 47000000.0
+      },
+      "parent": "Kerbin",
+      "radius": 60000,
+      "ref": 3,
+      "soi": 2247428.3745065867
+    },
+    "Moho": {
+      "atmosphere": 0,
+      "mu": 168609380000.0,
+      "orbit": {
+        "ecc": 0.2,
+        "eph": 0.0,
+        "inc": 7.0,
+        "lan": 70.0,
+        "lpe": 15.0,
+        "mna": 3.14,
+        "sma": 5263138304.0
+      },
+      "parent": "Kerbol",
+      "radius": 250000,
+      "ref": 4,
+      "soi": 9646663.037111413
+    },
+    "Mun": {
+      "atmosphere": 0,
+      "mu": 65138398000.0,
+      "orbit": {
+        "ecc": 0.0,
+        "eph": 0.0,
+        "inc": 0.0,
+        "lan": 0.0,
+        "lpe": 0.0,
+        "mna": 1.7,
+        "sma": 12000000.0
+      },
+      "parent": "Kerbin",
+      "radius": 200000,
+      "ref": 2,
+      "soi": 2429559.123714396
+    },
+    "Pol": {
+      "atmosphere": 0,
+      "mu": 721702080.0,
+      "orbit": {
+        "ecc": 0.17,
+        "eph": 0.0,
+        "inc": 4.25,
+        "lan": 2.0,
+        "lpe": 15.0,
+        "mna": 0.9,
+        "sma": 179890000.0
+      },
+      "parent": "Jool",
+      "radius": 44000,
+      "ref": 14,
+      "soi": 1042138.8985134125
+    },
+    "Tylo": {
+      "atmosphere": 0,
+      "mu": 2825280000000.0,
+      "orbit": {
+        "ecc": 0.0,
+        "eph": 0.0,
+        "inc": 0.025,
+        "lan": 0.0,
+        "lpe": 0.0,
+        "mna": 3.14,
+        "sma": 68500000.0
+      },
+      "parent": "Jool",
+      "radius": 600000,
+      "ref": 12,
+      "soi": 10856518.368358627
+    },
+    "Vall": {
+      "atmosphere": 0,
+      "mu": 207481500000.0,
+      "orbit": {
+        "ecc": 0.0,
+        "eph": 0.0,
+        "inc": 0.0,
+        "lan": 0.0,
+        "lpe": 0.0,
+        "mna": 0.9,
+        "sma": 43152000.0
+      },
+      "parent": "Jool",
+      "radius": 300000,
+      "ref": 10,
+      "soi": 2406401.4615787165
+    }
+  }
+}

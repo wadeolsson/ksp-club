@@ -73,6 +73,11 @@ class _Contrib:
             self.scenarios["ScenarioUpgradeableFacilities"] = s
 
 
+def _sweep_and_apply(contrib, catalogue, vessels, ut):
+    """The old one-step sweep, for tests that only care about the outcome."""
+    return baseline.apply(catalogue, baseline.sweep(contrib, catalogue, vessels, ut))
+
+
 def _catalogue_with(tier=TIER_DETECTED, pid="4242", ut=1000.0, owner="ed",
                     name="Tug Bravo", orbit=None):
     c = Catalogue(player="wade")
@@ -188,14 +193,14 @@ def test_level_one_sees_only_low_kerbin_orbit():
     c = Catalogue(player="wade")
     low  = _vessel(pid="1", sma=700_000.0)     # 100 km
     high = _vessel(pid="2", sma=1_200_000.0)   # 600 km
-    baseline.sweep(_Contrib("wade", 0), c, [low, high], 1000.0)
+    _sweep_and_apply(_Contrib("wade", 0), c, [low, high], 1000.0)
     assert {x.target_pid for x in c.contacts.values()} == {"1"}
 
 
 def test_level_two_sees_all_of_kerbin_orbit():
     c = Catalogue(player="wade")
     high = _vessel(pid="2", sma=1_200_000.0)
-    baseline.sweep(_Contrib("wade", 0.5), c, [high], 1000.0)
+    _sweep_and_apply(_Contrib("wade", 0.5), c, [high], 1000.0)
     assert len(c.contacts) == 1
     assert c.contacts["c-0001"].tier == TIER_DETECTED
 
@@ -203,21 +208,21 @@ def test_level_two_sees_all_of_kerbin_orbit():
 def test_level_two_cannot_see_the_mun():
     c = Catalogue(player="wade")
     munsat = _vessel(pid="3", ref="2", sma=400_000.0)
-    baseline.sweep(_Contrib("wade", 0.5), c, [munsat], 1000.0)
+    _sweep_and_apply(_Contrib("wade", 0.5), c, [munsat], 1000.0)
     assert c.contacts == {}
 
 
 def test_level_three_reaches_the_mun_but_only_as_a_blip():
     c = Catalogue(player="wade")
     munsat = _vessel(pid="3", ref="2", sma=400_000.0)
-    baseline.sweep(_Contrib("wade", 1), c, [munsat], 1000.0)
+    _sweep_and_apply(_Contrib("wade", 1), c, [munsat], 1000.0)
     assert c.contacts["c-0001"].tier == TIER_DETECTED
 
 
 def test_level_three_identifies_low_kerbin_orbit():
     c = Catalogue(player="wade")
     low = _vessel(pid="1", sma=700_000.0)
-    baseline.sweep(_Contrib("wade", 1), c, [low], 1000.0)
+    _sweep_and_apply(_Contrib("wade", 1), c, [low], 1000.0)
     assert c.contacts["c-0001"].tier == TIER_IDENTIFIED
     assert c.contacts["c-0001"].name == "Tug Bravo"
 
@@ -225,7 +230,7 @@ def test_level_three_identifies_low_kerbin_orbit():
 def test_your_own_vessels_are_not_contacts():
     c = Catalogue(player="wade")
     mine = _vessel(pid="1", owner="wade")
-    baseline.sweep(_Contrib("wade", 1), c, [mine], 1000.0)
+    _sweep_and_apply(_Contrib("wade", 1), c, [mine], 1000.0)
     assert c.contacts == {}
 
 
@@ -233,7 +238,7 @@ def test_debris_and_asteroids_are_not_worth_cataloguing():
     c = Catalogue(player="wade")
     junk = _vessel(pid="1", vtype="Debris")
     rock = _vessel(pid="2", vtype="SpaceObject")
-    baseline.sweep(_Contrib("wade", 1), c, [junk, rock], 1000.0)
+    _sweep_and_apply(_Contrib("wade", 1), c, [junk, rock], 1000.0)
     assert c.contacts == {}
 
 
@@ -241,7 +246,7 @@ def test_a_ground_radar_cannot_see_a_landed_base():
     """Horizon limited — which is exactly why spy missions have a job."""
     c = Catalogue(player="wade")
     base = _vessel(pid="1", sit="LANDED", vtype="Base")
-    baseline.sweep(_Contrib("wade", 1), c, [base], 1000.0)
+    _sweep_and_apply(_Contrib("wade", 1), c, [base], 1000.0)
     assert c.contacts == {}
 
 
@@ -428,7 +433,7 @@ def test_a_tier_two_contact_does_name_its_owner():
 def test_the_reference_body_stays_an_integer():
     """REF is a body index. 1.0 is not 1 as far as KSP is concerned."""
     c = Catalogue(player="wade")
-    baseline.sweep(_Contrib("wade", 1), c, [_vessel(pid="1")], 1000.0)
+    _sweep_and_apply(_Contrib("wade", 1), c, [_vessel(pid="1")], 1000.0)
     assert c.contacts["c-0001"].orbit["REF"] == "1"
     out, _ = _project([_vessel(pid="1")], c)
     assert out[0].get_child("ORBIT").get("REF") == "1"

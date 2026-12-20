@@ -15,6 +15,8 @@ somebody flies a camera over it.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from merger.intel import catalogue as cat
 from merger.sfs.parser import Node
 
@@ -109,21 +111,38 @@ def _orbit_dict(orbit: Node) -> dict:
     return out
 
 
+@dataclass(frozen=True)
+class Observation:
+    """One successful look at one vessel. What was seen, not what is known."""
+    target_pid: str
+    owner:      str
+    tier:       int
+    ut:         float
+    source:     str
+    name:       str
+    body:       str
+    situation:  str
+    orbit:      dict
+    size:       str
+
+
 def sweep(
     observer,
     catalogue: cat.Catalogue,
     vessels: list[Node],
     ut: float,
-) -> list[str]:
+) -> list[Observation]:
     """
-    Run one merge-time sweep for `observer` and update their catalogue.
+    Run one merge-time sweep for `observer`. Reports what was seen.
 
-    Returns the contact ids that were newly created, so the merge can say
-    "three new contacts this week" rather than silently growing the list.
+    Deliberately does not touch the catalogue. Manoeuvre detection compares
+    what was stored against what was just observed, so the observation has
+    to be available before it is applied — otherwise the evidence of the
+    burn is overwritten by the burn's own detection.
     """
     level = station_level(observer)
     bodies, ceiling, best_tier = coverage(level)
-    new_ids: list[str] = []
+    seen: list[Observation] = []
 
     for vessel in vessels:
         owner = vessel.get("playerID", "")
@@ -159,21 +178,36 @@ def sweep(
         if not target_pid:
             continue
 
+        seen.append(Observation(
+            target_pid = target_pid,
+            owner      = owner,
+            tier       = tier,
+            ut         = ut,
+            source     = SOURCE,
+            name       = vessel.get("name", ""),
+            body       = ref,
+            situation  = vessel.get("sit", ""),
+            orbit      = _orbit_dict(orbit),
+            size       = _size_of(vessel),
+        ))
+
+    return seen
+
+
+def apply(catalogue: cat.Catalogue, observations: list[Observation]) -> list[str]:
+    """Fold observations into the catalogue. Returns the new contact ids."""
+    new_ids: list[str] = []
+    for obs in observations:
         _, is_new = catalogue.observe(
-            target_pid   = target_pid,
-            owner        = owner,
-            tier         = tier,
-            ut           = ut,
-            source       = SOURCE,
-            name         = vessel.get("name", ""),
-            body         = ref,
-            situation    = vessel.get("sit", ""),
-            orbit        = _orbit_dict(orbit),
-            size         = _size_of(vessel),
+            target_pid = obs.target_pid, owner = obs.owner, tier = obs.tier,
+            ut = obs.ut, source = obs.source, name = obs.name,
+            body = obs.body, situation = obs.situation,
+            orbit = obs.orbit, size = obs.size,
         )
         if is_new:
-            new_ids.append(catalogue.by_target(target_pid).contact_id)
-
+            contact = catalogue.by_target(obs.target_pid)
+            if contact is not None:
+                new_ids.append(contact.contact_id)
     return new_ids
 
 

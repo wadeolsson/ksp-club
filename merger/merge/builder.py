@@ -20,6 +20,7 @@ from __future__ import annotations
 import copy
 from merger.sfs.parser import Node
 from merger.intel import baseline
+from merger.intel import manoeuvre
 from merger.intel import projection as intel_projection
 from merger.merge.visibility import Relations
 from merger.merge.layers import (
@@ -42,6 +43,8 @@ def build(
     catalogues: dict | None = None,
     fog_of_war: bool = False,
     prior_owners: dict[str, str] | None = None,
+    previous_universal: Node | None = None,
+    events_out: dict | None = None,
 ) -> tuple[Node, dict[str, Node], list[str], dict[str, subspace_mod.Subspace]]:
     """
     Run the full merge pipeline.
@@ -148,6 +151,14 @@ def build(
 
     relations = Relations.from_contributions(contrib_list)
 
+    # The world as it stood at the last merge, for following parts between
+    # vessels: docking and undocking both look like a contact vanishing, and
+    # only the parts say which happened.
+    previous_vessels = _previous_vessels(previous_universal)
+    # Filled for the caller rather than returned, so adding intelligence to
+    # the merge did not change the signature every existing call site uses.
+    intel_events: dict[str, list] = events_out if events_out is not None else {}
+
     # Step 7 — rebuild each player's save inside their own subspace
     rebuilt: dict[str, Node] = {}
     for player_id, contrib in contributions.items():
@@ -168,13 +179,40 @@ def build(
                 # clock sees it*. Sweeping the canonical-UT list instead would
                 # hand a player behind in subspace time a contact on a craft
                 # that has not launched yet in their own timeline.
-                found = baseline.sweep(
+                observations = baseline.sweep(
                     contrib, catalogue, projected, sub.target_ut,
                 )
+
+                # Detect before applying: the comparison is between what was
+                # stored and what was just seen, and applying first would
+                # overwrite the evidence with its own conclusion.
+                events = []
+                for obs in observations:
+                    contact = catalogue.by_target(obs.target_pid)
+                    if contact is None:
+                        continue
+                    event = manoeuvre.check_contact(
+                        contact, obs.orbit, obs.body, obs.ut,
+                    )
+                    if event is not None:
+                        events.append(event)
+
+                visible = {c.target_pid for c in catalogue.contacts.values()}
+                events.extend(manoeuvre.check_identity(
+                    catalogue, previous_vessels, projected,
+                    sub.target_ut, visible,
+                ))
+
+                found = baseline.apply(catalogue, observations)
                 if found:
                     proj_warnings.append(
                         f"tracking station picked up {len(found)} new contact(s)."
                     )
+                for event in events:
+                    contact = catalogue.contacts.get(event.contact_id)
+                    if contact is not None:
+                        contact.events.append(event.to_json())
+                intel_events.setdefault(player_id, []).extend(events)
                 projected, fog_warnings = intel_projection.project(
                     player_id, projected, catalogue, relations,
                     sub.target_ut, known_players=set(contributions),
@@ -351,6 +389,16 @@ def _reduce_vessel_fuel(vessel: Node, resource: str, amount: float) -> float:
             except ValueError:
                 pass
     return amount - remaining
+
+
+def _previous_vessels(universal: Node | None) -> list[Node]:
+    if universal is None:
+        return []
+    game = universal.get_child("GAME")
+    if game is None:
+        return []
+    flightstate = game.get_child("FLIGHTSTATE")
+    return flightstate.get_children("VESSEL") if flightstate else []
 
 
 def _prune_ownership_lists(player_id: str, save_root: Node) -> list[str]:

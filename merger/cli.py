@@ -54,7 +54,24 @@ def _err(text: str) -> str:  return _c(text, _R)
 def _hi(text: str) -> str:   return _c(text, _B)
 
 
+def _fmt_span(seconds: float) -> str:
+    """
+    A duration in *game* time, unsigned.
+
+    Kept apart from _fmt_age, which measures wall-clock time since a file was
+    touched. A KSP day is six hours, so the two disagree by a factor of four
+    and using the wrong one turns a week of game time into "1d".
+    """
+    seconds = abs(seconds)
+    if seconds < 120:
+        return f"{int(seconds)}s"
+    if seconds < KSP_DAY:
+        return f"{seconds / 3600:.1f}h"
+    return f"{seconds / KSP_DAY:.1f}d"
+
+
 def _fmt_age(seconds: float) -> str:
+    """Wall-clock age of a file, in real-world units."""
     if seconds < 120:
         return f"{int(seconds)}s"
     if seconds < 7200:
@@ -396,6 +413,7 @@ def cmd_merge(args: argparse.Namespace) -> int:
     old_universal = _load_old_universal(config)
 
     # 4. Run merge
+    intel_events: dict[str, list] = {}
     print(f"\nMerging {len(submissions)} submission(s)...")
     try:
         universal, rebuilt, warnings, subspaces = build(
@@ -408,6 +426,8 @@ def cmd_merge(args: argparse.Namespace) -> int:
             prior_owners=layers_mod.previous_owners(old_universal),
             catalogues=catalogues,
             fog_of_war=fog_of_war,
+            previous_universal=old_universal,
+            events_out=intel_events,
         )
     except Exception as exc:
         print(_err(f"Merge failed: {exc}"))
@@ -483,6 +503,19 @@ def cmd_merge(args: argparse.Namespace) -> int:
 
         feeds     = visibility.split_news(news, contributions.keys(), relations,
                                           knowledge)
+
+        # Intelligence is addressed to one observer by construction: what
+        # your tracking station noticed is not news, it is your news.
+        for pid, events in intel_events.items():
+            feed = feeds.get(pid)
+            if feed is None:
+                continue
+            for event in events:
+                feed["events"].insert(0, {
+                    "player": pid, "agency": "INTEL",
+                    "text": _intel_line(event, catalogues.get(pid)),
+                    "visibility": visibility.OBSERVABLE, "subject": pid,
+                })
         public    = visibility.public_news(news)
 
         for pid, feed in feeds.items():
@@ -1021,6 +1054,29 @@ def cmd_records(args: argparse.Namespace) -> int:
     return 0
 
 
+def _intel_line(event, catalogue) -> str:
+    """One intelligence event, as the observer should read it."""
+    label = event.contact_id
+    if catalogue is not None:
+        contact = catalogue.contacts.get(event.contact_id)
+        if contact is not None:
+            label = contact.display_name()
+
+    start, end = event.window
+    span = _fmt_span(end - start)
+
+    if event.kind == "burned":
+        return (f"TRACK LOST: {label} is not where it should be — "
+                f"{event.detail}. It manoeuvred some time in the last {span}.")
+    if event.kind == "decaying":
+        return f"{label}'s orbit is decaying; its periapsis is in the atmosphere."
+    if event.kind == "docked":
+        return f"{label} {event.detail}."
+    if event.kind == "split":
+        return f"{label}: {event.detail} — tracking the piece separately."
+    return f"CONTACT LOST: {label} is gone. No further information."
+
+
 FOG_NOTICE = (
     "INTELLIGENCE UPDATE: rival craft no longer appear in your save as "
     "themselves. What you see now is your own tracking data — a contact at "
@@ -1076,7 +1132,7 @@ def cmd_intel(args: argparse.Namespace) -> int:
         for contact in ordered:
             owner = (names.get(contact.owner, contact.owner)
                      if contact.knows_owner() else "unknown")
-            age   = _fmt_age(contact.age(now)) if now else "—"
+            age   = _fmt_span(contact.age(now)) if now else "—"
             print(f"  {contact.display_name():22s} "
                   f"{TIER_NAMES[contact.tier]:11s} "
                   f"{contact.size_class:2s}  "

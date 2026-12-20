@@ -150,6 +150,17 @@ Tiers are cumulative. A higher tier includes everything below it.
 Owner agency shows at tier 2. At tier 1 the owner is "Unknown" unless an ELINT
 fix attributed the transmitter.
 
+**Free text.** Anything a player typed is tier 3, with one exception: the
+vessel's name, which is tier 2 because naming a craft is how you identify it
+and identification is what tier 2 is for. Everything else a player wrote —
+flag plaques, the Kerbal recorded as having planted one, custom labels, and
+whatever later features let people type into — needs a close look to read.
+
+This is a default, not a list. Plaques leaked in Phase 1 precisely because
+the tier rules enumerated *structural* things (crew, resources, parts) and a
+plaque is none of those. A rule that covers text nobody has written yet is
+cheaper than rediscovering the problem per feature.
+
 ### Projection rules (what the merger writes into your save)
 
 - **Own vessels:** real node, as now.
@@ -314,12 +325,26 @@ needs 16× the cross-section.
 
 ### Radar cross-section
 
-`RCS_T` = sum over parts of a per-part RCS (default: the part's projected
-bounding-box area × 0.5), times modifiers: radar-absorbent panels × 0.3 for the
-parts they cover, reflectors add their `rcsBonus`. Computed by the plugin at
-save time and written to the vessel node as `KSPCLUB_RCS = <m^2>`, because the
-merger can't compute part geometry. The merger sanity-checks it against part
-count and rejects values below 20% of a naive estimate.
+**Revised.** The original design had the plugin compute a vessel's radar
+cross-section and write `KSPCLUB_RCS` into the save, with the merger
+sanity-checking it against part count. That is the wrong shape: RCS sets
+detection range directly, the submission is a text file on somebody else's
+computer, and a sanity check catches a lazy edit but not a careful one. It is
+the same mistake the ownership ledger was built to fix.
+
+Instead:
+
+- A dev tool measures each part's projected area **once**, in KSP, and writes
+  `merger/data/rcs.json` — part name to square metres. It is committed, so it
+  is reviewable, and it is the merger's number rather than the submission's.
+- The merger sums RCS from the part names in the vessel node, which it can
+  already read, applying radar-absorbent panels (× 0.3 on the parts they
+  cover) and reflectors (`rcsBonus`) from the same file.
+- A part missing from `rcs.json` falls back to a conservative default and
+  raises a merge warning naming it, so new parts surface rather than silently
+  becoming invisible.
+- `KSPCLUB_RCS` in a submission is **ignored**. The plugin may still write it
+  for its own in-flight display.
 
 ### Tracking station baseline
 
@@ -684,6 +709,16 @@ shared-universe feel with friends while making hostility costly.
 - **Selling intel:** a contact or product can be transferred to another agency
   for funds through the existing transaction pipeline. The buyer's catalogue
   gets the contact at the seller's tier and epoch.
+
+  **What moves is a merger-held catalogue entry, copied catalogue to
+  catalogue. Nothing is ever read out of the seller's save.** A sale is the
+  first time knowledge legitimately crosses between players, which makes it
+  the obvious place to launder a doctored save into somebody else's
+  catalogue: edit a contact locally, sell it, and the lie is now in the
+  merger's own records under a second name. The seller's save says only
+  *which* contact id is for sale and at what price; the merger looks up what
+  that id actually contains. If the seller does not hold the contact, the
+  sale fails.
 - **Overflight services:** an agency can sell imaging of a requested target;
   this is a normal product sale, no new code.
 - **Breaking friendship:** when a relation drops from Friendly, the former
@@ -838,7 +873,7 @@ ends playable: the club can run a season on it.
 |---|---|---|---|
 | 0 | ~~Repo secrecy decision~~ (Option B), ~~per-recipient news~~, ~~debris cleanup change~~ **Done** | Merger, plugin (crypto) | A player can't learn a rival's vessel from the repo or the news |
 | 1 | ~~Catalogue, tiers, projection with placeholder part, tracking station baseline~~ **Built** | Merger + `KSPClub.Contact` part cfg | Rivals appear as stale "Contact N" ghosts; Friendly agencies see each other fully |
-| 2 | Patched-conic propagation, manoeuvre and identity detection | Merger | "Contact lost: burned between X and Y" appears in news, with no false alarms over a test season |
+| 2 | ~~Patched-conic propagation, manoeuvre and identity detection~~ **Built** | Merger | "Contact lost: burned between X and Y" appears in news, with no false alarms over a test season |
 | 3 | `sensors.json` generation, detection rules, RCS, passive coverage sampling | Merger + tools | Fixture tests prove each rule; merge time stays under 2 minutes for 6 players |
 | 4 | `ModuleClubSensor`, EMCON patch, `IntelLogger`, `RcsCalculator`, wave 1 part cfgs | Plugin | Wave 1 parts fly; logs and RCS appear in submitted saves |
 | 5 | Observation verification, `PRODUCT` nodes, film recovery | Merger | Logged camera passes produce products only when geometrically valid |

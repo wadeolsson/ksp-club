@@ -330,6 +330,64 @@ Angular comparisons must go through `subspace.angle_difference`. Stored mean
 anomaly is left unwrapped (KSP copes, and 164 of 174 current orbits are
 outside -pi..pi); wrapping happens at the point of comparison only.
 
+## Manoeuvre detection (Phase 2)
+
+Also behind `fogOfWar`. When a contact is re-observed, the merger propagates
+the *stored* elements to the new UT and compares them with what it just saw.
+A mismatch means the target did something between the two observations, and
+the observer is told only that — never what, never exactly when. Events land
+in the contact's history and in that player's news with the window
+`[UT_old, UT_new]`.
+
+`merger/intel/bodies.py` + `merger/data/bodies.json` are the stock system.
+`tools/gen_bodies.py` regenerates the data file from irreducible primitives
+(mu, radius, atmosphere, parent, the body's own orbit) and **derives** each
+SOI as `a * (mu/mu_parent)**0.4`. The published SOI radii in that script are
+a check, not an input: the generator refuses to write if its own arithmetic
+disagrees by more than 0.1%. Nothing is hardcoded anywhere else.
+
+`merger/intel/propagate.py` is patched conics. Always solve Kepler from the
+orbit's own epoch in one step — never integrate, never step. SOI escape is
+analytic (`r = SOI` -> true anomaly -> time); SOI capture needs a search, so
+it adaptively steps with a bound derived from a provable closing-speed cap and
+then bisects. Gotchas that cost real time:
+
+- A Mun arrival is **retrograde-equatorial in the Mun frame** (inc = pi).
+  `atan2(ey, ex)` puts it on the wrong side of the orbit — 4,845 km of error
+  at the boundary, which would have made every Mun arrival look like a burn.
+  Use `atan2(-ey, ex)` when `hz < 0`, and the matching sign in the circular
+  branch.
+- Newton on Kepler's equation does not converge at e=0.99, M=-2.0. Bracket it
+  (`|E - M| <= e`) and fall back to bisection.
+- After an escape the search would immediately re-capture at the same instant.
+  `_EVENT_EPSILON` plus a `just_left` rule stops the chatter.
+
+`merger/intel/manoeuvre.py` compares elements, not positions. The plan said to
+*skip* LAN below 0.5 deg inclination and AOP below 0.005 eccentricity. Doing
+that throws away real signal, because those angles are undefined individually
+but their **sums are not**:
+
+| Orbit | Compared |
+|---|---|
+| inclined + elliptical | LAN, AOP, MNA |
+| inclined, circular | LAN, and ARGLAT = AOP+MNA |
+| equatorial, elliptical | LPE = LAN+AOP, and MNA |
+| equatorial + circular | LONGITUDE = LAN+AOP+MNA |
+
+Without this a circular equatorial orbit reports 1.25e-6 m/s "burns" forever.
+
+A periapsis below the atmosphere reports `decaying`, not `burned`, and only
+on a body that *has* an atmosphere — below an airless surface is an impact.
+Identity events are `docked`, `split` and `lost`; landed, recovered and
+destroyed all report as a plain `lost`, so the observer never learns which.
+A split mints a new tier 1 contact.
+
+Sensitivity is a function of the gap, not a constant, because mean anomaly
+integrates period error: 800 km / e=0.01 detects 0.14 m/s over a day and
+0.0079 m/s over a month. The tolerance table in the plan describes the floor
+at short gaps. **The tolerances are provisional** until real save pairs
+replace the synthetic fixtures.
+
 ## Plugin Config (`player.cfg`)
 
 Stored at `GameData/KSPClubPlugin/PluginData/player.cfg`. Fields:
